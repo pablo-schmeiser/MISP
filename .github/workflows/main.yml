@@ -600,6 +600,20 @@ jobs:
           . ./venv/bin/activate
           python -m pytest -v -rs tests/test_misp_framing.py tests/test_misp2stix2_wrapper.py tests/test_stix2misp_wrapper.py tests/test_stix1_import_wrapper.py tests/test_stix_export_diagnostics.py
 
+      - name: "Run tests: API contract"
+        run: |
+          echo "$(date +%s) API contract" >> /tmp/ci-suite-marks
+          . ./venv/bin/activate
+          # The diff tests read these commits, which a shallow checkout lacks
+          git fetch --depth 2 origin 50106c9a01605539c25e22ae0220ad87088a6f7f 66ecb5acb293f60f78d7ee5d867d03e060fc5955
+          python -m pytest -v -rs tests/test_api_contract.py
+          python tools/api_contract/contract_tool.py validate --check-manifest --format github
+          python tools/api_contract/contract_tool.py verify-pymisp --pymisp-path PyMISP --require-pymisp --advisory --format github
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            git fetch --depth 1 origin "${{ github.event.pull_request.base.sha }}" || true
+            python tools/api_contract/contract_tool.py diff --base "${{ github.event.pull_request.base.sha }}" --head HEAD --format github --summary-file "$GITHUB_STEP_SUMMARY" || true
+          fi
+
       - name: "Run tests: PyMISP mispevent"
         working-directory: PyMISP
         run: |

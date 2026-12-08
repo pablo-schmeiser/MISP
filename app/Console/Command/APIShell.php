@@ -3,6 +3,7 @@
 App::uses('ComponentCollection', 'Controller');
 App::uses('RestResponseComponent', 'Controller/Component');
 App::uses('File', 'Utility');
+App::uses('ProcessTool', 'Tools');
 
 class APIShell extends AppShell {
 
@@ -46,6 +47,24 @@ class APIShell extends AppShell {
             echo __('Successfully saved API documentation') . PHP_EOL;
         } else {
             echo __('Could not save API documentation') . PHP_EOL;
+        }
+    }
+
+    public function genManifest()
+    {
+        $script = ROOT . DS . 'tools' . DS . 'api_contract' . DS . 'contract_tool.py';
+        $outputFile = ROOT . DS . 'api_endpoints_manifest.json';
+        try {
+            $output = ProcessTool::execute([
+                ProcessTool::pythonBin(),
+                $script,
+                'generate-manifest',
+                '--output',
+                $outputFile,
+            ], ROOT);
+            $this->out(__('> %s', trim($output)));
+        } catch (Exception $e) {
+            $this->err(__('> Could not generate api_endpoints_manifest.json: %s', $e->getMessage()));
         }
     }
 

@@ -148,3 +148,5 @@ vagrant/*.log
 /tools/i18n/__pycache__/
 /tests/__pycache__
 /tests/ldapauth/__pycache__
+/tools/api_contract/__pycache__
+/tools/api_contract/*.pyc

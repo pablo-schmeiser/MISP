@@ -3567,7 +3567,7 @@ paths:
           $ref: "#/components/responses/ApiErrorResponse"
 
   /servers/pull/{serverId}/{pullTechnique}:
-    get:
+    post:
       summary: "Pull server"
       operationId: pullServer
       tags:
@@ -3586,7 +3586,7 @@ paths:
           $ref: "#/components/responses/ApiErrorResponse"
 
   /servers/push/{serverId}/{pushTechnique}:
-    get:
+    post:
       summary: "Push server"
       operationId: pushServer
       tags:

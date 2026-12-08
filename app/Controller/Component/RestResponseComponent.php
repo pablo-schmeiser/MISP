@@ -45,8 +45,8 @@ class RestResponseComponent extends Component
             ),
             'deleteSelected' => array(
                 'description' => "POST a list of attribute IDs in JSON format to this API to delete the given attributes. This API also expects an event ID passed via the URL or via the event_id key. The id key also takes 'all' as a parameter for a wildcard search to mass delete attributes. If you want the function to also hard-delete already soft-deleted attributes, pass the allow_hard_delete key.",
-                'operationId' => 'deleteAttribute',
-                'method' => 'DELETE',
+                'operationId' => 'deleteSelectedAttributes',
+                'method' => 'POST',
                 'mandatory' => array('id'),
                 'optional' => array('event_id', 'allow_hard_delete'),
                 'params' => array('event_id')
@@ -168,7 +168,7 @@ class RestResponseComponent extends Component
             ),
             'previewIndex' => array(
                 'description' => 'Sending a GET request to this endpoint will show the parsed feed in JSON format.',
-                'operationId' => 'getFeeds',
+                'operationId' => 'previewFeedIndex',
                 'method' => 'GET',
                 'mandatory' => array(),
                 'optional' => array(),
@@ -195,7 +195,7 @@ class RestResponseComponent extends Component
             ),
             'restSearch' => array(
                 'description' => "Search MISP using a list of filter parameters and return the data in the selected format. This API allows pagination via the page and limit parameters.",
-                'operationId' => 'searchGalaxyClusters',
+                'operationId' => 'restSearchGalaxyClusters',
                 'method' => 'POST',
                 'optional' => array('page', 'limit', 'id', 'uuid', 'galaxy_id', 'galaxy_uuid', 'version', 'distribution', 'org_id', 'orgc_id', 'tag_name', 'custom', 'minimal', 'published', 'value', 'elements', 'extends_uuid'),
                 'params' => array()
