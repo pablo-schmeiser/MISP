@@ -416,7 +416,13 @@ jobs:
           sudo chmod -R g+ws `pwd`/app/tmp/logs
 
           . ./venv/bin/activate
-          python -m pytest -v -rs tests/test_misp_framing.py tests/test_misp2stix2_wrapper.py tests/test_stix2misp_wrapper.py tests/test_stix1_import_wrapper.py
+          python -m pytest -v -rs tests/test_misp_framing.py tests/test_misp2stix2_wrapper.py tests/test_stix2misp_wrapper.py tests/test_stix1_import_wrapper.py tests/test_api_contract.py
+          python tools/api_contract/contract_tool.py validate --check-manifest --format github
+          python tools/api_contract/contract_tool.py verify-pymisp --pymisp-path PyMISP --require-pymisp --format github
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            git fetch --depth 1 origin "${{ github.event.pull_request.base.sha }}" || true
+            python tools/api_contract/contract_tool.py diff --base "${{ github.event.pull_request.base.sha }}" --head HEAD --format github --summary-file "$GITHUB_STEP_SUMMARY" || true
+          fi
           pushd PyMISP
           cp tests/keys.py .
           python -m pytest -v -rs --durations=0 tests/test_mispevent.py

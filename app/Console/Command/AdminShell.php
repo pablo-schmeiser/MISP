@@ -127,6 +127,9 @@ class AdminShell extends AppShell
         $parser->addSubcommand('updateAsnCountryMap', [
             'help' => __('Regenerate app/files/geo-open/asn-country.json from the GeoOpen-Country-ASN mmdb (requires the python maxminddb package). Run after the mmdb is updated; also part of preRelease.'),
         ]);
+        $parser->addSubcommand('updateApiManifest', [
+            'help' => __('Regenerate api_endpoints_manifest.json from controller and OpenAPI contracts; also part of preRelease.'),
+        ]);
         $parser->addSubcommand('removeOrphanedCorrelations', [
             'help' => __('Remove orphaned correlations.'),
         ]);
@@ -1834,6 +1837,24 @@ class AdminShell extends AppShell
         }
     }
 
+    public function updateApiManifest()
+    {
+        $script = ROOT . DS . 'tools' . DS . 'api_contract' . DS . 'contract_tool.py';
+        $outputFile = ROOT . DS . 'api_endpoints_manifest.json';
+        try {
+            $output = ProcessTool::execute([
+                ProcessTool::pythonBin(),
+                $script,
+                'generate-manifest',
+                '--output',
+                $outputFile,
+            ], ROOT);
+            $this->out(__('> %s', trim($output)));
+        } catch (Exception $e) {
+            $this->err(__('> Could not regenerate api_endpoints_manifest.json: %s', $e->getMessage()));
+        }
+    }
+
     public function preRelease()
     {
         $this->out(__("Dumping database schema to disk"));
@@ -1842,6 +1863,8 @@ class AdminShell extends AppShell
         $this->dumpDescribeTypes();
         $this->out(__("Regenerating asn-country.json from the GeoOpen-Country-ASN mmdb"));
         $this->updateAsnCountryMap();
+        $this->out(__("Regenerating api_endpoints_manifest.json"));
+        $this->updateApiManifest();
     }
 
     /**
