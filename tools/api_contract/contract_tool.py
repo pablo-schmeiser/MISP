@@ -938,36 +938,51 @@ class PyMispVerifier:
     def verify_path(self, pymisp_path: Path) -> Dict[str, Any]:
         target = Path(pymisp_path)
         if not target.exists():
-            return {"skipped": True, "reason": f"Path not found: {target}", "checked": 0, "findings": []}
+            return {"skipped": True, "reason": f"Path not found: {target}", "checked": 0, "findings": [], "unchecked": []}
         if target.is_file():
             py_files = [target]
         else:
             root = target / "pymisp" if (target / "pymisp").is_dir() else target
             py_files = sorted(root.glob("*.py") if (root / "api.py").is_file() else root.rglob("*.py"))
             if not py_files:
-                return {"skipped": True, "reason": f"No Python files found under {target} (uninitialized submodule?)", "checked": 0, "findings": []}
+                return {"skipped": True, "reason": f"No Python files found under {target} (uninitialized submodule?)", "checked": 0, "findings": [], "unchecked": []}
 
-        findings, checked = [], 0
+        findings, unchecked, checked = [], [], 0
         for pf in py_files:
             res = self.verify_source(pf.read_text(encoding="utf-8", errors="replace"), filename=str(pf))
             checked += res["checked"]
             findings.extend(res["findings"])
-        return {"skipped": False, "checked": checked, "findings": findings}
+            unchecked.extend(res["unchecked"])
+        return {"skipped": False, "checked": checked, "findings": findings, "unchecked": unchecked}
 
     def verify_source(self, source: str, filename: str = "<snippet>") -> Dict[str, Any]:
         tree = ast.parse(source, filename=filename)
         findings: List[Dict[str, Any]] = []
+        unchecked: Dict[Tuple[int, str], Dict[str, Any]] = {}
         checked = 0
         for node in ast.walk(tree):
             if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
             for call in self._extract_prepare_requests(node):
+                reason = call.get("reason")
+                if not reason:
+                    target = resolve_url_to_action(
+                        call["url"], call["method"], self.alias_to_controller,
+                        self.action_index, self.inherited_actions, self.rest_resources,
+                    )
+                    if not target:
+                        segs = call["url"].strip("/").split("/")
+                        if segs[0].lower() == "admin":
+                            segs = segs[1:]
+                        if not segs or any("{" in seg for seg in segs[:2]):
+                            reason = f"dynamic controller or action in {call['url']}"
+                if reason:
+                    unchecked[(call["line"], reason)] = {"file": filename, "line": call["line"], "function": node.name, "reason": reason}
+                    continue
                 checked += 1
-                target = resolve_url_to_action(
-                    call["url"], call["method"], self.alias_to_controller,
-                    self.action_index, self.inherited_actions, self.rest_resources,
-                )
                 if not target:
+                    reason = f"PyMISP uses {call['method']} on {call['url']}, but it resolves to no MISP action"
+                    findings.append({"file": filename, "line": call["line"], "function": node.name, "method": call["method"], "url": call["url"], "controller": None, "action": None, "reason": reason})
                     continue
                 cname, action, ep_key, is_inh = target
                 meta = self.inherited_actions.get(action) if is_inh else self.endpoints.get(ep_key)
@@ -981,7 +996,7 @@ class PyMispVerifier:
                 else:
                     continue
                 findings.append({"file": filename, "line": call["line"], "function": node.name, "method": call["method"], "url": call["url"], "controller": cname, "action": action, "reason": reason})
-        return {"checked": checked, "findings": findings}
+        return {"checked": checked, "findings": findings, "unchecked": sorted(unchecked.values(), key=lambda u: u["line"])}
 
     def _extract_prepare_requests(self, func_node: ast.AST) -> List[Dict[str, Any]]:
         results: List[Dict[str, Any]] = []
@@ -998,6 +1013,9 @@ class PyMispVerifier:
                 return {expr.value}
             if isinstance(expr, ast.Name):
                 return set(env.get(expr.id, set()))
+            if isinstance(expr, ast.IfExp):
+                a, b = eval_expr(expr.body, env), eval_expr(expr.orelse, env)
+                return a | b if (a and b) else set()
             if isinstance(expr, ast.JoinedStr):
                 acc: Set[str] = {""}
                 for v in expr.values:
@@ -1011,7 +1029,7 @@ class PyMispVerifier:
                 return acc
             if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Add):
                 l, r = eval_expr(expr.left, env), eval_expr(expr.right, env)
-                return {lv + rv for lv in l for rv in r} if (l and r) else (l or set())
+                return {lv + rv for lv in l or {"{param}"} for rv in r or {"{param}"}} if (l or r) else set()
             if isinstance(expr, ast.Call) and _attr_name(expr.func) in ("urljoin", "posixpath.join", "os.path.join") and expr.args:
                 parts = [
                     eval_expr(a, env) or {"{param}"}
@@ -1034,10 +1052,15 @@ class PyMispVerifier:
                     kw = {k.arg: k.value for k in sub.keywords}
                     m_arg = kw.get("method", sub.args[0] if len(sub.args) >= 1 else None)
                     u_arg = kw.get("url", sub.args[1] if len(sub.args) >= 2 else None)
-                    for m in sorted(x.upper() for x in eval_expr(m_arg, env) if x.upper() in HTTP_VERBS):
-                        for u in sorted(eval_expr(u_arg, env)):
-                            if norm := _normalize_pymisp_url(u):
-                                results.append({"line": sub.lineno, "method": m, "url": norm})
+                    methods = sorted(x.upper() for x in eval_expr(m_arg, env) if x.upper() in HTTP_VERBS)
+                    urls = sorted(eval_expr(u_arg, env))
+                    if not methods or not urls:
+                        what = "URL" if methods else "HTTP method"
+                        results.append({"line": sub.lineno, "reason": f"{what} is not statically evaluable"})
+                        continue
+                    for m in methods:
+                        for u in urls:
+                            results.append({"line": sub.lineno, "method": m, "url": _normalize_pymisp_url(u)})
 
         def walk(stmts: Sequence[ast.stmt], env: Dict[str, Set[str]]) -> Dict[str, Set[str]]:
             for st in stmts:
@@ -1059,8 +1082,8 @@ class PyMispVerifier:
                                 env.pop(t.id, None)
                 elif isinstance(st, ast.AugAssign) and isinstance(st.op, ast.Add) and isinstance(st.target, ast.Name):
                     cur, rhs = env.get(st.target.id, set()), eval_expr(st.value, env)
-                    if cur and rhs:
-                        env[st.target.id] = {c + r for c in cur for r in rhs}
+                    if cur:
+                        env[st.target.id] = {c + r for c in cur for r in rhs or {"{param}"}}
                 elif isinstance(st, ast.If):
                     pre = {k: set(v) for k, v in env.items()}
                     e_then = walk(st.body, {k: set(v) for k, v in pre.items()})
@@ -1370,7 +1393,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         else:
             for f in res["findings"]:
                 print(f"::warning file={f['file']},line={f['line']}::{f['reason']}" if args.format == "github" else f"{f['file']}:{f['line']} ({f['function']}): {f['reason']}")
-            print(f"PyMISP verification checked {res['checked']} request call(s): {len(res['findings'])} violation(s).")
+            for u in res["unchecked"]:
+                print(f"::notice file={u['file']},line={u['line']}::Unchecked call in {u['function']}: {u['reason']}" if args.format == "github" else f"{u['file']}:{u['line']} ({u['function']}): unchecked: {u['reason']}")
+            print(f"PyMISP verification checked {res['checked']} request call(s): {len(res['findings'])} violation(s), {len(res['unchecked'])} unchecked.")
         if res.get("skipped"):
             return 1 if args.require_pymisp else 0
         return 1 if (res["findings"] and not args.advisory) else 0

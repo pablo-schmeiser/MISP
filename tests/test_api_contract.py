@@ -215,6 +215,72 @@ class FakePyMISP:
         res_good = verifier.verify_source(good_snippet, filename="good_api.py")
         self.assertEqual(res_good["findings"], [], res_good["findings"])
 
+    def _verify_snippet(self, body: str):
+        verifier = PyMispVerifier(
+            self.manifest, rest_resources=self.contract["routes"]["map_resources"]
+        )
+        return verifier.verify_source("class FakePyMISP:\n" + body)
+
+    def test_pymisp_conditional_expression_url_checked(self) -> None:
+        res = self._verify_snippet("""
+    def add_event(self, metadata):
+        return self._prepare_request('POST', 'events/add' + ('/metadata:1' if metadata else ''))
+""")
+        self.assertEqual((res["findings"], res["unchecked"], res["checked"]), ([], [], 2))
+
+    def test_pymisp_removed_endpoint_reported(self) -> None:
+        res = self._verify_snippet("""
+    def gone_action(self):
+        return self._prepare_request('GET', 'servers/noSuchAction')
+
+    def gone_controller(self, x):
+        return self._prepare_request('GET', f'noSuchController/view/{x}')
+""")
+        self.assertEqual({f["function"] for f in res["findings"]}, {"gone_action", "gone_controller"})
+        self.assertEqual(res["unchecked"], [])
+
+    def test_pymisp_dynamic_controller_unchecked(self) -> None:
+        res = self._verify_snippet("""
+    def search(self, controller):
+        return self._prepare_request('POST', urljoin(self.root_url, f'{controller}/restSearch'))
+
+    def concatenated(self, kind):
+        return self._prepare_request('GET', 'event' + kind + '/index')
+
+    def appended(self, kind):
+        url = 'admin/'
+        url += kind
+        return self._prepare_request('GET', url)
+""")
+        self.assertEqual(res["findings"], [])
+        self.assertEqual(res["checked"], 0)
+        self.assertEqual([u["function"] for u in res["unchecked"]], ["search", "concatenated", "appended"])
+
+    def test_pymisp_unevaluable_call_unchecked(self) -> None:
+        res = self._verify_snippet("""
+    def direct_call(self, url, method):
+        self._prepare_request('GET', url)
+        self._prepare_request(method, 'events/index')
+""")
+        self.assertEqual(res["findings"], [])
+        self.assertEqual(res["checked"], 0)
+        self.assertEqual(
+            [(u["line"], u["function"], u["reason"]) for u in res["unchecked"]],
+            [
+                (4, "direct_call", "URL is not statically evaluable"),
+                (5, "direct_call", "HTTP method is not statically evaluable"),
+            ],
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            api = Path(tmp) / "api.py"
+            api.write_text("def f(self, url):\n    self._prepare_request('GET', url)\n", encoding="utf-8")
+            for fmt, expected in (("text", "(f): unchecked:"), ("github", "::notice file="), ("json", '"unchecked"')):
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    rc = main(["verify-pymisp", "--pymisp-path", str(api), "--format", fmt])
+                self.assertEqual(rc, 0)
+                self.assertIn(expected, buf.getvalue())
+
     def test_verify_pymisp_missing_path_skips_unless_required(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             missing = Path(tmp) / "does_not_exist"
