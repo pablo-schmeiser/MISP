@@ -1,7 +1,7 @@
 <?php
 /**
- * Feeds of the `stix` and `taxii` formats: the document they read, and the one
- * MISP event they are presented as.
+ * Feeds of the `stix` and `taxii` formats: the document they read, and the
+ * MISP events they are presented as.
  *
  * Pure PHPUnit, no CakePHP bootstrap, no DB, no network, no Python.
  */
@@ -98,7 +98,7 @@ class StixFeedTestSocket extends HttpSocket
     }
 }
 
-/** Names the event as the importer does: one report's uuid, else the bundle's. */
+/** Converts as the importer does: an event per report, one for the rest. */
 class StixFeedTestEvents
 {
     public $documents = [];
@@ -106,24 +106,55 @@ class StixFeedTestEvents
     public $protected = false;
     public $rows = [];
     public $addResult = true;
+    public $added = [];
+    public $stix1Info = 'Imported from external STIX 1.1.1 Package';
+    public $Attribute;
+    public $Object;
+    public function __construct()
+    {
+        $this->Attribute = new StixFeedTestElements();
+        $this->Object = new StixFeedTestElements();
+    }
+    public function captureStixGalaxies($user, $event) { return $event; }
     public function hasAny($conditions = null) { return $this->protected; }
     public function find($type = 'first', $options = []) { return $this->rows; }
-    public function _add() { return $this->addResult; }
+    public function _add($event)
+    {
+        $this->added[] = $event['Event'];
+        return $this->addResult;
+    }
     public function convertStixToMisp($version, $file)
     {
         $document = FileAccessTool::readAndDelete($file);
         $this->documents[] = $document;
         $this->versions[] = $version;
-        $uuid = '11111111-1111-4111-8111-111111111111';
-        if ($version === '2') {
-            $bundle = json_decode($document, true);
-            $reports = array_filter($bundle['objects'], function ($object) {
-                return $object['type'] === 'report';
-            });
-            $id = count($reports) === 1 ? current($reports)['id'] : $bundle['id'];
-            $uuid = explode('--', $id)[1];
+        if ($version === '1') {
+            return ['success' => 1, 'converted' => json_encode([
+                'uuid' => '11111111-1111-4111-8111-111111111111',
+                'info' => $this->stix1Info,
+            ])];
         }
-        return ['success' => 1, 'converted' => json_encode(['uuid' => $uuid, 'info' => 'Converted'])];
+        $bundle = json_decode($document, true);
+        $events = [];
+        foreach ($bundle['objects'] as $object) {
+            $isReport = $object['type'] === 'report';
+            $uuid = explode('--', $isReport ? $object['id'] : $bundle['id'])[1];
+            $events[$uuid] = array_merge(
+                ['uuid' => $uuid, 'info' => $uuid, 'published' => true, 'timestamp' => '500', 'from' => $object['id']],
+                $object['event'] ?? []
+            );
+        }
+        return ['success' => 1, 'converted' => json_encode(array_values($events))];
+    }
+}
+
+/** The uuids other events hold. */
+class StixFeedTestElements
+{
+    public $taken = [];
+    public function find($type, $options)
+    {
+        return array_values(array_intersect($this->taken, current($options['conditions'])));
     }
 }
 
@@ -290,21 +321,74 @@ class StixFeedTest extends TestCase
         $this->assertSame('application/json', $header['Accept']);
     }
 
-    public function testOneReportNamesTheEventOfAStixFeedButNotOfATaxiiFeed()
+    private function report(array $event = [], $uuid = self::REPORT)
     {
-        $report = ['type' => 'report', 'id' => 'report--' . self::REPORT];
-        $manifest = $this->feed->getManifest($this->local([$report]));
-        $this->assertSame([self::REPORT], array_keys($manifest));
-        $this->assertSame('Converted', $manifest[self::REPORT]['info']);
+        return ['type' => 'report', 'id' => 'report--' . $uuid, 'event' => $event];
+    }
 
-        $this->clearCache();
+    public function testEachReportIsAnEventNextToTheOneOfTheFeed()
+    {
+        $orgc = ['name' => 'Author', 'uuid' => '6f1b7a52-2f52-4d0e-8b2b-6b0b8b8f3c11'];
+        $objects = [
+            $this->report(['info' => 'First', 'date' => '2024-01-02', 'Orgc' => $orgc]),
+            $this->report(['info' => 'Second'], '2c4c2a1b-7b52-4a41-9d6f-0a6cbb1e5f11'),
+            ['type' => 'indicator', 'id' => 'a'],
+        ];
         $manifest = $this->taxii(self::COLLECTION, [
-            new StixFeedTestResponse(json_encode(['objects' => [$report]])),
+            new StixFeedTestResponse(json_encode(['objects' => $objects])),
         ]);
         $uuid = AnalystGraphDocumentTool::uuidV5(self::COLLECTION);
-        $this->assertSame([$uuid], array_keys($manifest));
-        $this->assertSame('Example feed', $manifest[$uuid]['info']);
-        $this->assertSame('Example', $manifest[$uuid]['Orgc']['name']);
+        $this->assertSame(['First', 'Second', 'Example feed'], array_column($manifest, 'info'));
+        $this->assertSame([self::REPORT, '2c4c2a1b-7b52-4a41-9d6f-0a6cbb1e5f11', $uuid], array_keys($manifest));
+        $this->assertSame(['Author', 'Example', 'Example'], array_column(array_column($manifest, 'Orgc'), 'name'));
+        $this->assertSame('2024-01-02', $manifest[self::REPORT]['date']);
+        $this->assertSame(500, $manifest[self::REPORT]['timestamp']);
+        $this->assertGreaterThan(500, $manifest[$uuid]['timestamp']);
+
+        $feed = $this->local($objects);
+        $event = $this->feed->downloadEventFromFeed($feed, self::REPORT)['Event'];
+        $this->assertSame('First', $event['info']);
+        $this->assertFalse($event['published']);
+    }
+
+    public function testOnlyChangedReportsGetANewerTimestamp()
+    {
+        $other = '2c4c2a1b-7b52-4a41-9d6f-0a6cbb1e5f11';
+        $timestamps = function (array $first) use ($other) {
+            $manifest = $this->feed->getManifest($this->local([$this->report($first), $this->report([], $other)]));
+            return array_column($manifest, 'timestamp');
+        };
+        $this->assertSame([500, 500], $timestamps([]));
+        $this->assertSame([501, 500], $timestamps(['info' => 'Changed']));
+        $this->assertSame([501, 500], $timestamps(['info' => 'Changed', 'timestamp' => '400']));
+        $this->assertSame([900, 500], $timestamps(['info' => 'Changed', 'timestamp' => '900']));
+    }
+
+    public function testWhatAnotherEventHoldsIsSavedUnderAUuidOfItsOwn()
+    {
+        $taken = 'aaaaaaaa-0000-4000-8000-000000000001';
+        $child = 'aaaaaaaa-0000-4000-8000-000000000002';
+        $free = 'aaaaaaaa-0000-4000-8000-000000000003';
+        $this->events->Object->taken = [$taken];
+        $feed = $this->local([$this->report([
+            'Attribute' => [['uuid' => $free, 'value' => 'x']],
+            'Object' => [[
+                'uuid' => $taken,
+                'Attribute' => [['uuid' => $child, 'value' => 'y']],
+                'Note' => [['uuid' => 'aaaaaaaa-0000-4000-8000-000000000004', 'object_uuid' => $taken]],
+            ]],
+            'EventReport' => [['content' => "@[attribute]($child)"]],
+        ])]);
+        $feed['Feed']['rules'] = 'null';
+        $this->feed->record = $feed;
+        $this->feed->downloadFromFeedInitiator(self::FEED_ID, ['id' => 1]);
+        $event = $this->events->added[0];
+        $object = $event['Object'][0];
+        $this->assertSame($free, $event['Attribute'][0]['uuid']);
+        $this->assertSame(AnalystGraphDocumentTool::uuidV5(self::REPORT . ':' . $taken), $object['uuid']);
+        $this->assertSame($object['uuid'], $object['Note'][0]['object_uuid']);
+        $this->assertNotSame($child, $object['Attribute'][0]['uuid']);
+        $this->assertSame("@[attribute]({$object['Attribute'][0]['uuid']})", $event['EventReport'][0]['content']);
     }
 
     public function testRegeneratedBundleIdsNeitherRenameNorUpdateTheEvent()
@@ -326,9 +410,9 @@ class StixFeedTest extends TestCase
 
     private function backdateCachedEvent()
     {
-        $path = Feed::CACHE_DIR . 'misp_feed_' . self::FEED_ID . '_stix.cache.gz';
+        $path = Feed::CACHE_DIR . 'misp_feed_' . self::FEED_ID . '_events.cache.gz';
         $cache = JsonTool::decodeArray(FileAccessTool::readCompressedFile($path));
-        $cache['event']['timestamp'] = 1000;
+        foreach ($cache['events'] as &$event) { $event['timestamp'] = 1000; }
         FileAccessTool::writeCompressedFile($path, JsonTool::encode($cache));
     }
 
@@ -375,6 +459,10 @@ class StixFeedTest extends TestCase
         $this->assertSame(['1'], $this->events->versions);
         $this->assertSame('Example feed', current($first)['info']);
         $this->assertNotSame('11111111-1111-4111-8111-111111111111', key($first));
+
+        $this->clearCache();
+        $this->events->stix1Info = 'Title';
+        $this->assertSame('Title', current($this->feed->getManifest($feed))['info']);
     }
 
     public function testDocumentsWhichAreNoBundleAreRefused()
@@ -397,7 +485,7 @@ class StixFeedTest extends TestCase
         $this->assertStringContainsString('creator organisation', $message);
     }
 
-    public function testOnlyTheUnprotectedEventOfTheFeedIsServed()
+    public function testOnlyUnprotectedEventsOfTheFeedAreServed()
     {
         $feed = $this->local([['type' => 'indicator', 'id' => 'a']]);
         $uuid = key($this->feed->getManifest($feed));
@@ -438,6 +526,19 @@ class StixFeedTest extends TestCase
         $this->events->addResult = true;
         $this->feed->downloadFromFeedInitiator(self::FEED_ID, ['id' => 1]);
         $this->assertFalse(file_exists($this->file));
+    }
+
+    public function testEventsAreTaggedWithTheirClusters()
+    {
+        $galaxy = ['GalaxyCluster' => [['type' => 'stix-malware', 'uuid' => 'u']]];
+        $feed = $this->local([$this->report([
+            'Galaxy' => [$galaxy],
+            'Object' => [['Attribute' => [['Galaxy' => [$galaxy]]]]],
+        ])]);
+        $event = $this->feed->downloadEventFromFeed($feed, self::REPORT)['Event'];
+        $tag = [['name' => 'misp-galaxy:stix-malware="u"']];
+        $this->assertSame($tag, $event['Tag']);
+        $this->assertSame($tag, $event['Object'][0]['Attribute'][0]['Tag']);
     }
 
     public function testTaxiiFeedsNeedACollectionUrl()

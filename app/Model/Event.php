@@ -11098,24 +11098,7 @@ class Event extends AppModel
                 $data = array('Event' => $data);
             }
             if (!$galaxiesAsTags) {
-                if (!isset($this->GalaxyCluster)) {
-                    $this->GalaxyCluster = ClassRegistry::init('GalaxyCluster');
-                }
-                $this->__handleGalaxiesAndClusters($user, $data['Event']);
-                if (!empty($data['Event']['Attribute'])) {
-                    foreach ($data['Event']['Attribute'] as &$attribute) {
-                        $this->__handleGalaxiesAndClusters($user, $attribute);
-                    }
-                }
-                if (!empty($data['Event']['Object'])) {
-                    foreach ($data['Event']['Object'] as &$misp_object) {
-                        if (!empty($misp_object['Attribute'])) {
-                            foreach ($misp_object['Attribute'] as &$attribute) {
-                                $this->__handleGalaxiesAndClusters($user, $attribute);
-                            }
-                        }
-                    }
-                }
+                $data['Event'] = $this->captureStixGalaxies($user, $data['Event']);
             }
             $existingEvent = $this->find('first', ['conditions' => ['Event.uuid' => $data['Event']['uuid']], 'recursive' => -1]);
             if (!empty($existingEvent)) {
@@ -11174,10 +11157,11 @@ class Event extends AppModel
      * @param int|null $clusterSharingGroupId
      * @param string $orgUuid
      * @param bool $debug
+     * @param bool $separateEvents STIX 2 only: convert into a list of events
      * @return array
      * @throws Exception
      */
-    public function convertStixToMisp($stixVersion, $file, $distribution, $sharingGroupId, $forceContextualData, $galaxiesAsTags, $clusterDistribution, $clusterSharingGroupId, $orgUuid, $debug)
+    public function convertStixToMisp($stixVersion, $file, $distribution, $sharingGroupId, $forceContextualData, $galaxiesAsTags, $clusterDistribution, $clusterSharingGroupId, $orgUuid, $debug, $separateEvents = false)
     {
         $scriptDir = APP . 'files' . DS . 'scripts';
         if ($stixVersion === '2' || $stixVersion === '2.0' || $stixVersion === '2.1') {
@@ -11216,6 +11200,9 @@ class Event extends AppModel
         if ($debug) {
             $shellCommand[] = '--debug';
         }
+        if ($separateEvents) {
+            $shellCommand[] = '--separate-events';
+        }
 
         try {
             $stdout = ProcessTool::execute($shellCommand, null, true);
@@ -11240,13 +11227,47 @@ class Event extends AppModel
         return $decoded;
     }
 
-    private function __handleGalaxiesAndClusters($user, &$data)
+    /**
+     * Captures the clusters a converted STIX document carries, and tags the
+     * event and its attributes with them.
+     *
+     * @param array $user
+     * @param array $event
+     * @return array
+     */
+    public function captureStixGalaxies(array $user, array $event)
+    {
+        if (!isset($this->GalaxyCluster)) {
+            $this->GalaxyCluster = ClassRegistry::init('GalaxyCluster');
+        }
+        $captured = [];
+        $this->__handleGalaxiesAndClusters($user, $event, $captured);
+        foreach ($event['Attribute'] ?? [] as $k => $attribute) {
+            $this->__handleGalaxiesAndClusters($user, $attribute, $captured);
+            $event['Attribute'][$k] = $attribute;
+        }
+        foreach ($event['Object'] ?? [] as $k => $object) {
+            foreach ($object['Attribute'] ?? [] as $k2 => $attribute) {
+                $this->__handleGalaxiesAndClusters($user, $attribute, $captured);
+                $event['Object'][$k]['Attribute'][$k2] = $attribute;
+            }
+        }
+        return $event;
+    }
+
+    private function __handleGalaxiesAndClusters($user, &$data, array &$captured)
     {
         if (!empty($data['Galaxy'])) {
-            $tag_names = $this->GalaxyCluster->convertGalaxyClustersToTags($user, $data['Galaxy']);
+            // Many attributes tend to share a cluster, capture it only once
+            $key = md5(JsonTool::encode($data['Galaxy']));
+            if (!isset($captured[$key])) {
+                $captured[$key] = $this->GalaxyCluster->convertGalaxyClustersToTags($user, $data['Galaxy']);
+            }
+            $tag_names = $captured[$key];
             if (empty($data['Tag'])) {
                 $data['Tag'] = [];
             }
+            $tag_names = array_diff($tag_names, array_column($data['Tag'], 'name'));
             foreach ($tag_names as $tag_name) {
                 $data['Tag'][] = array('name' => $tag_name);
             }

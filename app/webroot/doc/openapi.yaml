@@ -7686,7 +7686,7 @@ components:
       example: "CIRCL OSINT Feed"
 
     FeedSourceFormat:
-      description: "Format of the feed source. `stix` is a STIX 1.x or 2.x document (URL or local path), `taxii` a TAXII 2.1 collection URL (network only); each is converted into one event."
+      description: "Format of the feed source. `stix` is a STIX 1.x or 2.x document (URL or local path), `taxii` a TAXII 2.1 collection URL (network only); each report or grouping becomes an event, the other objects share one. A STIX 1.x document becomes one event."
       type: string
       enum:
         - "1"

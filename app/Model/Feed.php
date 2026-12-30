@@ -18,6 +18,8 @@ class Feed extends AppModel
     private $gatheringWorkspaces = [];
     private $gatheringUser;
     private $gatheringImportCounts;
+    /** @var array Feed id => its events, of the last STIX feed read */
+    private $stixEvents = [];
 
     public function beforeValidate($options = array())
     {
@@ -358,7 +360,7 @@ class Feed extends AppModel
             "misp_feed_$feedId.cache.gz",
             "misp_feed_$feedId.cache", // old file name
             "misp_feed_$feedId.etag",
-            "misp_feed_{$feedId}_stix.cache.gz",
+            "misp_feed_{$feedId}_events.cache.gz",
         ];
         foreach ($cacheFiles as $fileName) {
             FileAccessTool::deleteFileIfExists(self::CACHE_DIR . $fileName);
@@ -574,17 +576,18 @@ class Feed extends AppModel
     }
 
     /**
-     * The one event a STIX or TAXII feed is presented as.
+     * The events of a STIX or TAXII feed: one per Report or Grouping, and one
+     * for the objects none of them holds.
      *
      * @param array $feed
      * @param HttpSocket|null $HttpSocket Null can be for local feed
-     * @return array|null null when the source holds no objects
+     * @return array uuid => event
      * @throws Exception
      */
-    private function getStixEvent(array $feed, ?HttpSocket $HttpSocket = null)
+    private function getStixEvents(array $feed, ?HttpSocket $HttpSocket = null)
     {
         $feedId = (int)($feed['Feed']['id'] ?? 0);
-        $feedCache = self::CACHE_DIR . "misp_feed_{$feedId}_stix.cache.gz";
+        $feedCache = self::CACHE_DIR . "misp_feed_{$feedId}_events.cache.gz";
 
         $cached = null;
         if ($feedId && file_exists($feedCache)) {
@@ -600,7 +603,7 @@ class Feed extends AppModel
             $cached && !$this->isFeedLocal($feed) &&
             time() - filemtime($feedCache) < 600
         ) {
-            return $cached['event'];
+            return $cached['events'];
         }
 
         $uuid = $this->stixFeedUuid($feed);
@@ -608,18 +611,25 @@ class Feed extends AppModel
         $hash = hash('sha256', (string)$document);
         if ($cached && $cached['hash'] === $hash) {
             touch($feedCache);
-            return $cached['event'];
+            return $cached['events'];
         }
 
-        $event = null;
+        $events = [];
         if ($document !== null) {
-            $event = $this->convertStixDocument($feed, $document, $uuid);
+            $converted = $this->convertStixDocument($feed, $document, $uuid);
+            foreach ($converted as $event) {
+                $events[$event['uuid']] = $this->withStixTimestamp(
+                    $event,
+                    $cached['events'][$event['uuid']] ?? null,
+                    $uuid
+                );
+            }
         }
         if ($feedId) {
             try {
                 FileAccessTool::writeCompressedFile(
                     $feedCache,
-                    JsonTool::encode(['hash' => $hash, 'event' => $event])
+                    JsonTool::encode(['hash' => $hash, 'events' => $events])
                 );
             } catch (Exception $e) {
                 $this->logException(
@@ -629,6 +639,27 @@ class Feed extends AppModel
                 );
             }
         }
+        return $events;
+    }
+
+    /**
+     * An event is updated only by a newer timestamp, also when what changed in
+     * the source is older than the rest of it.
+     */
+    private function withStixTimestamp(array $event, $cached, $feedUuid)
+    {
+        $timestamp = (int)($event['timestamp'] ?? 0);
+        if ($cached !== null) {
+            $changed = array_merge($event, ['timestamp' => 0]) !==
+                array_merge($cached, ['timestamp' => 0]);
+            $timestamp = max(
+                $timestamp,
+                $cached['timestamp'] + ($changed ? 1 : 0)
+            );
+        } elseif (!$timestamp || $event['uuid'] === $feedUuid) {
+            $timestamp = time();
+        }
+        $event['timestamp'] = $timestamp;
         return $event;
     }
 
@@ -773,8 +804,8 @@ class Feed extends AppModel
     /**
      * @param array $feed
      * @param string $document
-     * @param string $uuid
-     * @return array
+     * @param string $uuid Of the event for what belongs to no Report
+     * @return array Events
      * @throws Exception
      */
     private function convertStixDocument(array $feed, $document, $uuid)
@@ -793,6 +824,9 @@ class Feed extends AppModel
             );
         }
         $isStix1 = $document[0] === '<';
+        // The clusters are shared like the events, unless those inherit
+        $distribution = $feed['Feed']['distribution'];
+        $distribution = $distribution == 5 ? 0 : $distribution;
 
         $file = FileAccessTool::writeToTempFile($document);
         try {
@@ -802,11 +836,12 @@ class Feed extends AppModel
                 0,
                 null,
                 false,
-                true, // galaxies as tags, a preview must not create clusters
-                0,
-                null,
+                false,
+                $distribution,
+                $feed['Feed']['sharing_group_id'],
                 $orgc['Orgc']['uuid'],
-                false
+                false,
+                !$isStix1
             );
         } finally {
             FileAccessTool::deleteFileIfExists($file);
@@ -818,26 +853,138 @@ class Feed extends AppModel
             );
         }
 
-        $event = JsonTool::decodeArray($result['converted']);
-        $event = $event['Event'] ?? $event;
-        if ($isStix1 || $feed['Feed']['source_format'] === 'taxii') {
-            $event['uuid'] = $uuid;
+        $converted = JsonTool::decodeArray($result['converted']);
+        $events = $isStix1 ? [$converted['Event'] ?? $converted] : $converted;
+        foreach ($events as $k => $event) {
+            if ($isStix1) {
+                // Random per conversion
+                $event['uuid'] = $uuid;
+            }
+            if (
+                $event['uuid'] === $uuid && (
+                    !$isStix1 ||
+                    str_starts_with($event['info'], 'Imported from external')
+                )
+            ) {
+                $event['info'] = $feed['Feed']['name'] . ' feed';
+            }
+            // Publishing here is up to the feed, not to its source
+            $event['published'] = !empty($feed['Feed']['publish']);
+            unset($event['publish_timestamp']);
+            $events[$k] = $this->tagWithClusters($event) + [
+                'Orgc' => [
+                    'name' => $orgc['Orgc']['name'],
+                    'uuid' => $orgc['Orgc']['uuid'],
+                ],
+                'date' => date('Y-m-d'),
+                'analysis' => 2,
+                'threat_level_id' => 4,
+                'Tag' => [],
+            ];
         }
-        if ($event['uuid'] === $uuid) {
-            $event['info'] = $feed['Feed']['name'] . ' feed';
+        return $events;
+    }
+
+    /**
+     * A preview, like the filter rules, knows the clusters by their tags.
+     */
+    private function tagWithClusters(array $element)
+    {
+        foreach ($element['Galaxy'] ?? [] as $i => $galaxy) {
+            foreach ($galaxy['GalaxyCluster'] ?? [] as $j => $cluster) {
+                $name = $cluster['tag_name'] ??
+                    "misp-galaxy:{$cluster['type']}=\"{$cluster['uuid']}\"";
+                // Without a newer version MISP keeps the cluster it has
+                $element['Galaxy'][$i]['GalaxyCluster'][$j] = $cluster +
+                    ['tag_name' => $name, 'version' => 0];
+                $tags = array_column($element['Tag'] ?? [], 'name');
+                if (!in_array($name, $tags, true)) {
+                    $element['Tag'][] = ['name' => $name];
+                }
+            }
         }
-        $event['Orgc'] = [
-            'name' => $orgc['Orgc']['name'],
-            'uuid' => $orgc['Orgc']['uuid'],
+        foreach (['Attribute', 'Object'] as $type) {
+            if (!empty($element[$type])) {
+                $element[$type] = array_map(
+                    [$this, 'tagWithClusters'],
+                    $element[$type]
+                );
+            }
+        }
+        return $element;
+    }
+
+    /**
+     * What a preview must not do: capture the clusters of a converted event,
+     * and rename what another event holds already. MISP refuses the uuid of an
+     * attribute or object a second time, while any number of Reports may share
+     * one Indicator.
+     *
+     * @param array $event
+     * @param array $feed
+     * @param array $user
+     * @return array
+     */
+    private function prepareStixEventToSave(array $event, $feed, array $user)
+    {
+        if (!$this->isStixFeed($feed)) {
+            return $event;
+        }
+        $this->Event = ClassRegistry::init('Event');
+        $event = $this->Event->captureStixGalaxies($user, $event['Event']);
+
+        $elements = array_map([$this, 'nestedUuids'], array_merge(
+            $event['Attribute'] ?? [],
+            $event['Object'] ?? []
+        ));
+        $existing = $this->Event->find('first', [
+            'recursive' => -1,
+            'conditions' => ['Event.uuid' => $event['uuid']],
+            'fields' => ['Event.id'],
+        ]);
+        $taken = [];
+        foreach (array_chunk(array_merge(...$elements), 1000) as $uuids) {
+            foreach (['Attribute', 'Object'] as $model) {
+                $taken += array_flip($this->Event->$model->find('column', [
+                    'conditions' => [
+                        "$model.uuid" => $uuids,
+                        "$model.event_id !=" => $existing['Event']['id'] ?? 0,
+                    ],
+                    'fields' => ["$model.uuid"],
+                ]));
+            }
+        }
+        $renamed = [];
+        foreach ($elements as $uuids) {
+            if (array_intersect_key(array_flip($uuids), $taken)) {
+                foreach ($uuids as $uuid) {
+                    $renamed[$uuid] = AnalystGraphDocumentTool::uuidV5(
+                        $event['uuid'] . ':' . $uuid
+                    );
+                }
+            }
+        }
+        if ($renamed) {
+            // In the whole event, for what refers to them
+            $event = JsonTool::decodeArray(
+                strtr(JsonTool::encode($event), $renamed)
+            );
+        }
+        return ['Event' => $event];
+    }
+
+    private function nestedUuids(array $element)
+    {
+        $uuids = isset($element['uuid']) ? [$element['uuid']] : [];
+        $types = [
+            'Attribute', 'ObjectReference', 'Sighting', 'Note', 'Opinion',
         ];
-        $event['published'] = !empty($feed['Feed']['publish']);
-        $event['timestamp'] = time();
-        return $event + [
-            'date' => date('Y-m-d'),
-            'analysis' => 2,
-            'threat_level_id' => 4,
-            'Tag' => [],
-        ];
+        foreach ($types as $type) {
+            foreach ($element[$type] ?? [] as $child) {
+                array_push($uuids, ...$this->nestedUuids($child));
+            }
+        }
+        return $uuids;
     }
 
     /**
@@ -1490,6 +1637,7 @@ class Feed extends AppModel
             return false;
         }
         return SharingGroup::captureRemote(null, function () use ($event, $user, $fingerprint, $feed) {
+            $event = $this->prepareStixEventToSave($event, $feed, $user);
             return $this->__saveEvent($event, $user, $fingerprint, $feed);
         });
     }
@@ -1732,6 +1880,7 @@ class Feed extends AppModel
         $event = $this->downloadAndParseEventFromFeed($feed, $uuid, $HttpSocket, false, $errorMessage, $fingerprint);
         $event = $this->__prepareEvent($event, $feed, $filterRules);
         if (is_array($event)) {
+            $event = $this->prepareStixEventToSave($event, $feed, $user);
             $createdId = 0;
             $validationErrors = [];
             return $this->Event->_add($event, true, $user, 0, null, false, null, $createdId, $validationErrors, $fingerprint, $feed);
@@ -1754,6 +1903,7 @@ class Feed extends AppModel
          $event = $this->downloadAndParseEventFromFeed($feed, $uuid, $HttpSocket);
         $event = $this->__prepareEvent($event, $feed, $filterRules);
         if (is_array($event)) {
+            $event = $this->prepareStixEventToSave($event, $feed, $user);
             return $this->Event->_edit($event, $user, $uuid, $jobId = null);
         } else {
             return $event;
@@ -2058,7 +2208,8 @@ class Feed extends AppModel
             'recursive' => -1,
             'fields' => array(
                 'source_format', 'input_source', 'url', 'id', 'settings',
-                'headers', 'name', 'orgc_id', 'publish'
+                'headers', 'name', 'orgc_id', 'publish',
+                'distribution', 'sharing_group_id'
             )
         );
         $redis = $this->setupRedisWithException();
@@ -2860,8 +3011,15 @@ class Feed extends AppModel
         }
 
         if ($this->isStixFeed($feed)) {
-            $event = $this->getStixEvent($feed, $HttpSocket);
-            if ($event === null || $event['uuid'] !== $eventUuid) {
+            // Read once for all the events of a pull or an index
+            $feedId = $feed['Feed']['id'] ?? 0;
+            if (!isset($this->stixEvents[$feedId])) {
+                $this->stixEvents = [
+                    $feedId => $this->getStixEvents($feed, $HttpSocket),
+                ];
+            }
+            $event = $this->stixEvents[$feedId][$eventUuid] ?? null;
+            if ($event === null) {
                 throw new NotFoundException(
                     __('Event %s is not in the feed.', $eventUuid)
                 );
@@ -3111,20 +3269,15 @@ class Feed extends AppModel
     private function sourceManifest(array $feed, ?HttpSocket $HttpSocket = null)
     {
         if ($this->isStixFeed($feed)) {
-            $event = $this->getStixEvent($feed, $HttpSocket);
-            if ($event === null) {
-                return [];
-            }
-            $fields = [
+            $events = $this->getStixEvents($feed, $HttpSocket);
+            $this->stixEvents = [($feed['Feed']['id'] ?? 0) => $events];
+            $fields = array_flip([
                 'info', 'date', 'analysis', 'threat_level_id', 'timestamp',
                 'Orgc', 'Tag',
-            ];
-            return [
-                $event['uuid'] => array_intersect_key(
-                    $event,
-                    array_flip($fields)
-                ),
-            ];
+            ]);
+            return array_map(function ($event) use ($fields) {
+                return array_intersect_key($event, $fields);
+            }, $events);
         }
         if ($this->isGatheringFeed($feed)) {
             return JsonTool::decodeArray(FileAccessTool::readFromFile($this->gatheringWorkspace($feed)->feedDirectory . DS . 'manifest.json'));

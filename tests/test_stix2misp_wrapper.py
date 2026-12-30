@@ -22,10 +22,10 @@ SCRIPT = (Path(__file__).resolve().parents[1]
 NIL_UUID = '00000000-0000-0000-0000-000000000000'
 
 
-def run_import(path):
+def run_import(path, *options):
     result = subprocess.run(
         [sys.executable, str(SCRIPT), '-i', str(path),
-         '--distribution', '0', '--org-uuid', NIL_UUID],
+         '--distribution', '0', '--org-uuid', NIL_UUID, *options],
         capture_output=True, text=True, timeout=300,
     )
     last_line = result.stdout.strip().splitlines()[-1]
@@ -111,6 +111,121 @@ class Stix2ImportWrapperContract(unittest.TestCase):
             },
             '2.1'
         )
+
+    def test_separate_events_keep_each_report_and_its_metadata(self):
+        def stix(object_type, number, **fields):
+            return {
+                'type': object_type, 'spec_version': '2.1',
+                'id': (
+                    f'{object_type}--'
+                    f'5b2ea4b4-8d8a-4a1d-8b4e-0000000000{number}'
+                ),
+                'created': '2026-01-01T00:00:00.000Z',
+                'modified': '2026-01-02T00:00:00.000Z', **fields
+            }
+
+        def indicator(number, **fields):
+            return stix(
+                'indicator', number, pattern_type='stix',
+                pattern=f"[ipv4-addr:value = '198.51.100.{number}']",
+                valid_from='2026-01-01T00:00:00Z', **fields
+            )
+
+        author = stix(
+            'identity', 10, name='Author', identity_class='organization'
+        )
+        shared = indicator(20, indicator_types=['benign'], revoked=True)
+        listed, unlisted = indicator(21), indicator(22)
+        malware = stix('malware', 30, name='Unlisted malware', is_family=True)
+        actor = stix('threat-actor', 31, name='Actor')
+        reports = [
+            stix(
+                'report', number, name=f'Report {number}',
+                created_by_ref=author['id'], report_types=['malware'],
+                published='2025-12-31T00:00:00Z', object_refs=[
+                    stix_object['id'] for stix_object in objects
+                ],
+                external_references=[
+                    {'source_name': 'blog', 'url': 'https://example.org/'}
+                ]
+            )
+            for number, objects in (
+                (40, [shared, actor]), (41, [shared, listed])
+            )
+        ]
+        objects = [
+            author, shared, listed, unlisted, malware, actor, *reports,
+            stix(
+                'relationship', 50, relationship_type='indicates',
+                source_ref=listed['id'], target_ref=malware['id']
+            ),
+            stix(
+                'relationship', 51, relationship_type='uses',
+                source_ref=actor['id'], target_ref=malware['id']
+            ),
+            stix(
+                'note', 52, content='About two Reports',
+                object_refs=[listed['id'], unlisted['id']]
+            )
+        ]
+        path = self.dir / 'bundle.json'
+        path.write_text(json.dumps({
+            'type': 'bundle', 'objects': objects,
+            'id': 'bundle--5b2ea4b4-8d8a-4a1d-8b4e-000000000099'
+        }))
+        returncode, payload = run_import(path, '--separate-events')
+        self.assertEqual(returncode, 0, payload)
+        first, second, rest = json.loads(
+            Path(f'{path}.out').read_text()
+        )
+
+        def addresses(event):
+            return [
+                attribute['value'][-2:] for attribute in event['Attribute']
+                if attribute['type'].startswith('ip')
+            ]
+
+        self.assertEqual(addresses(first), ['20'])
+        self.assertEqual(addresses(second), ['20', '21'])
+        self.assertEqual(addresses(rest), ['22'])
+        self.assertEqual(
+            [event['uuid'][-2:] for event in (first, second, rest)],
+            ['40', '41', '99']
+        )
+        self.assertEqual(first['info'], 'Report 40')
+        self.assertEqual(first['date'], '2025-12-31')
+        self.assertEqual(first['Orgc'], {
+            'name': 'Author', 'uuid': author['id'].split('--')[1]
+        })
+        self.assertNotIn('Orgc', rest)
+        self.assertIn(
+            {'name': 'stix:report-type="malware"'}, first['Tag']
+        )
+        self.assertIn(
+            'https://example.org/',
+            [attribute['value'] for attribute in first['Attribute']]
+        )
+        # Only an indicator brings along what no Report lists
+        self.assertNotIn('Unlisted malware', json.dumps(first))
+        self.assertIn('Unlisted malware', json.dumps(second))
+        self.assertIn('About two Reports', json.dumps(second))
+        self.assertIn('About two Reports', json.dumps(rest))
+        revoked = next(
+            attribute for attribute in first['Attribute']
+            if attribute['uuid'].endswith('20')
+        )
+        self.assertFalse(revoked['to_ids'])
+        self.assertIn(
+            {'name': 'stix:indicator-type="benign"'}, revoked['Tag']
+        )
+
+    def test_separate_events_refuse_malformed_documents(self):
+        for document in ('[]', '{}', '{"objects": [{"type": "report"}]}'):
+            path = self.dir / 'malformed.json'
+            path.write_text(document)
+            returncode, payload = run_import(path, '--separate-events')
+            self.assertEqual(returncode, 1)
+            self.assertIn('could not be loaded', payload['error'])
 
 
 if __name__ == '__main__':

@@ -43,11 +43,11 @@ $formatMeta = [
     ],
     'stix' => [
         'icon' => 'fas fa-file-code',
-        'hint' => __('A STIX 1.x or 2.x document is converted into one event, which later pulls update.'),
+        'hint' => __('Each report or grouping of a STIX 2.x document becomes an event, the other objects share one. A STIX 1.x document becomes one event.'),
     ],
     'taxii' => [
         'icon' => 'fas fa-share-nodes',
-        'hint' => __('The objects of a TAXII 2.1 collection are converted into one event. The URL is the collection URL.'),
+        'hint' => __('Each report or grouping of a TAXII 2.1 collection becomes an event, the other objects share one. The URL is the collection URL.'),
     ],
 ];
 $sourceMeta = [
@@ -369,6 +369,10 @@ echo $this->Form->create('Feed', [
                         'value' => $orgcSelected,
                         'empty' => false,
                     ]) ?>
+                    <div class="form-text optionalField" id="OrgcStixHint"
+                         style="display:none;">
+                        <?= __('For events whose source names no creator organisation.') ?>
+                    </div>
                 </div>
                 <div class="col-md-6 optionalField" id="TargetDiv" style="display:none;">
                     <label class="form-label text-muted mb-1" for="FeedFixedEvent"
@@ -572,7 +576,7 @@ echo $this->Form->create('Feed', [
     function hide(id) { var e = el(id); if (e) { e.style.display = 'none'; } }
 
     /* ── Format / input source: show what applies, say what it means ── */
-    var optional = ['OrgcDiv', 'TargetDiv', 'TargetEventDiv', 'settingsCsvValueDiv',
+    var optional = ['OrgcDiv', 'OrgcStixHint', 'TargetDiv', 'TargetEventDiv', 'settingsCsvValueDiv',
         'settingsCsvDelimiterDiv', 'settingsCommonExcluderegexDiv', 'PublishDiv',
         'OverrideIdsDiv', 'DeltaMergeDiv', 'TargetSection', 'GatheringModuleDiv', 'GatheringParametersDiv'];
 
@@ -630,6 +634,7 @@ echo $this->Form->create('Feed', [
             if (fmtVal === 'csv') { show('settingsCsvValueDiv'); show('settingsCsvDelimiterDiv'); }
         } else if (fmtVal === 'stix' || fmtVal === 'taxii') {
             show('TargetSection'); show('OrgcDiv'); show('PublishDiv');
+            show('OrgcStixHint');
         }
 
         var src = el('FeedInputSource');

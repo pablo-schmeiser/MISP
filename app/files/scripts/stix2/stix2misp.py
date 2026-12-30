@@ -41,7 +41,9 @@ for module_name, dir_path in MODULE_TO_DIRECTORY.items():
         _CURRENT_PATH_IDX += 1
 from misp_stix_converter import (
     ExternalSTIX2toMISPParser, InternalSTIX2toMISPParser, MISP_org_uuid)
-from misp_stix_converter.tools import is_stix2_from_misp, load_stix2_file
+from misp_stix_converter.tools import (
+    is_stix2_from_misp, load_stix2_content, load_stix2_file)
+from stix2misp_events import complete_event, split_bundle
 try:
     from misp_stix_converter import (
         MissingSTIXContentError, STIXInputSizeError, STIXLoadingError)
@@ -56,6 +58,9 @@ except ImportError:
 
     class MissingSTIXContentError(Exception):
         pass
+
+# What misp-stix accepts for a whole document
+MAX_SIZE = 100 * 1024 * 1024
 
 
 def _get_stix_parser(from_misp, args):
@@ -111,18 +116,61 @@ def _error_message(error: Exception) -> str:
     )
 
 
+def _convert(bundle, args: argparse.Namespace):
+    to_call, arguments = _get_stix_parser(
+        is_stix2_from_misp(bundle.objects), args
+    )
+    parser = globals()[to_call]()
+    parser.load_stix_bundle(bundle)
+    parser.parse_stix_bundle(single_event=True, **arguments)
+    if args.debug:
+        stix_version = getattr(bundle, 'spec_version', '2.1')
+        for feature in ('errors', 'warnings'):
+            if getattr(parser, feature):
+                message = _handle_return_message(getattr(parser, feature))
+                print(
+                    f'{feature.title()} encountered while importing '
+                    f'STIX {stix_version} content:\n {message}',
+                    file=sys.stderr
+                )
+    return parser
+
+
+def _convert_separately(args: argparse.Namespace):
+    if args.input.stat().st_size > MAX_SIZE:
+        raise STIXInputSizeError(f'more than {MAX_SIZE >> 20} MB')
+    with open(args.input, 'rt', encoding='utf-8') as f:
+        content = json.load(f)
+    if not isinstance(content, dict) or not content.get('objects') or any(
+        not isinstance(stix_object, dict)
+        or not isinstance(stix_object.get('id'), str)
+        or not isinstance(stix_object.get('type'), str)
+        for stix_object in content['objects']
+    ):
+        raise STIXLoadingError('it is no bundle of objects with id and type')
+    stix_version = '2.1'
+    events = []
+    for report_id, part in split_bundle(content):
+        bundle = load_stix2_content(part)
+        stix_version = getattr(bundle, 'spec_version', '2.1')
+        parser = _convert(bundle, args)
+        events.append(complete_event(
+            json.loads(parser.misp_event.to_json()), report_id, bundle.objects,
+            isinstance(parser, InternalSTIX2toMISPParser)
+        ))
+    return stix_version, json.dumps(events)
+
+
 def _process_stix_file(args: argparse.Namespace):
     try:
-        bundle = load_stix2_file(args.input)
-        stix_version = getattr(bundle, 'spec_version', '2.1')
-        to_call, arguments = _get_stix_parser(
-            is_stix2_from_misp(bundle.objects), args
-        )
-        parser = globals()[to_call]()
-        parser.load_stix_bundle(bundle)
-        parser.parse_stix_bundle(single_event=True, **arguments)
+        if args.separate_events:
+            stix_version, converted = _convert_separately(args)
+        else:
+            bundle = load_stix2_file(args.input)
+            stix_version = getattr(bundle, 'spec_version', '2.1')
+            converted = _convert(bundle, args).misp_event.to_json()
         with open(f'{args.input}.out', 'wt', encoding='utf-8') as f:
-            f.write(parser.misp_event.to_json())
+            f.write(converted)
         print(
             json.dumps(
                 {
@@ -131,15 +179,6 @@ def _process_stix_file(args: argparse.Namespace):
                 }
             )
         )
-        if args.debug:
-            for feature in ('errors', 'warnings'):
-                if getattr(parser, feature):
-                    message = _handle_return_message(getattr(parser, feature))
-                    print(
-                        f'{feature.title()} encountered while importing '
-                        f'STIX {stix_version} content:\n {message}',
-                        file=sys.stderr
-                    )
     except Exception as e:
         error = _error_message(e)
         print(json.dumps({'error': error}))
@@ -177,6 +216,10 @@ if __name__ == '__main__':
     argparser.add_argument(
         '--galaxies-as-tags', action='store_true',
         help='Import MISP Galaxies as tag names.'
+    )
+    argparser.add_argument(
+        '--separate-events', action='store_true',
+        help='Write a list of events: one per Report or Grouping, and one for what none of them holds.'
     )
     argparser.add_argument(
         '--cluster-distribution', type=int, default=0,
