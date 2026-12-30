@@ -43,7 +43,7 @@ from misp_stix_converter import (
     ExternalSTIX2toMISPParser, InternalSTIX2toMISPParser, MISP_org_uuid)
 from misp_stix_converter.tools import (
     is_stix2_from_misp, load_stix2_content, load_stix2_file)
-from stix2misp_events import complete_event, split_bundle
+from stix2misp_events import complete_event, keep_patterns, split_bundle
 try:
     from misp_stix_converter import (
         MissingSTIXContentError, STIXInputSizeError, STIXLoadingError)
@@ -152,6 +152,11 @@ def _convert_separately(args: argparse.Namespace):
     events = []
     for report_id, part in split_bundle(content):
         bundle = load_stix2_content(part)
+        if not is_stix2_from_misp(bundle.objects):
+            loaded_ids = {stix_object['id'] for stix_object in bundle.objects}
+            part = keep_patterns(part, loaded_ids)
+            if part is not None:
+                bundle = load_stix2_content(part)
         stix_version = getattr(bundle, 'spec_version', '2.1')
         parser = _convert(bundle, args)
         events.append(complete_event(

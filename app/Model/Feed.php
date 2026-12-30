@@ -643,18 +643,30 @@ class Feed extends AppModel
     }
 
     /**
-     * An event is updated only by a newer timestamp, also when what changed in
-     * the source is older than the rest of it.
+     * An event and what it holds are updated only by a newer timestamp, also
+     * when what changed in the source is older or kept its date.
      */
-    private function withStixTimestamp(array $event, $cached, $feedUuid)
+    private function withStixTimestamp(array $event, $cached, $feedUuid = null)
     {
+        foreach (['Attribute', 'Object'] as $type) {
+            $former = array_column($cached[$type] ?? [], null, 'uuid');
+            foreach ($event[$type] ?? [] as $k => $element) {
+                // MISP updates what has no timestamp along with its object
+                if (isset($element['uuid'], $element['timestamp'])) {
+                    $event[$type][$k] = $this->withStixTimestamp(
+                        $element,
+                        $former[$element['uuid']] ?? null
+                    );
+                }
+            }
+        }
         $timestamp = (int)($event['timestamp'] ?? 0);
         if ($cached !== null) {
             $changed = array_merge($event, ['timestamp' => 0]) !==
                 array_merge($cached, ['timestamp' => 0]);
             $timestamp = max(
                 $timestamp,
-                $cached['timestamp'] + ($changed ? 1 : 0)
+                ($cached['timestamp'] ?? 0) + ($changed ? 1 : 0)
             );
         } elseif (!$timestamp || $event['uuid'] === $feedUuid) {
             $timestamp = time();

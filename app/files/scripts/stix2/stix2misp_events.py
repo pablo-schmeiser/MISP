@@ -6,7 +6,7 @@ what no Report references in each of them. Converting one bundle per Report
 avoids both, and leaves it the metadata of the Report itself."""
 
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import datetime
 from uuid import NAMESPACE_URL, uuid5
 
@@ -126,6 +126,31 @@ def split_bundle(bundle):
             }
 
 
+def _is_misstated(pattern):
+    # A wildcard would become part of the value, and a file name without its
+    # folder matches files like /usr/sbin/systemd-logind on every host
+    return ' LIKE ' in pattern or (
+        'file:' in pattern and 'hashes' not in pattern
+        and ('parent_directory_ref' in pattern or 'directory:' in pattern)
+    )
+
+
+def keep_patterns(bundle, loaded_ids):
+    """The bundle with each pattern left as it is that misp-stix would drop as
+    invalid or turn into values meaning something else, None without any."""
+    objects = [
+        # misp-stix keeps, and stix2 does not validate, a type it does not know
+        {**stix_object, 'pattern_type': 'stix-verbatim'}
+        if stix_object.get('pattern_type') == 'stix' and (
+            stix_object['id'] not in loaded_ids
+            or _is_misstated(stix_object['pattern'])
+        ) else stix_object
+        for stix_object in bundle['objects']
+    ]
+    if objects != bundle['objects']:
+        return {**bundle, 'objects': objects}
+
+
 def _seconds(stix_object):
     return int(stix_object['modified'].timestamp())
 
@@ -198,6 +223,8 @@ def _complete_element(element, stix_object, from_misp):
             sighting.get('type'),
             sighting.get('Organisation', {}).get('uuid')
         ))
+    for galaxy in element.get('Galaxy', []):
+        galaxy['GalaxyCluster'].sort(key=lambda cluster: cluster['uuid'])
     if stix_object is None:
         return
     element.setdefault('timestamp', str(_seconds(stix_object)))
@@ -216,7 +243,16 @@ def _complete_element(element, stix_object, from_misp):
                 for reference in stix_object['external_references']
             )
         )))
+    positions = Counter()
     for attribute in element.get('Attribute', [element]):
+        if attribute is not element and not from_misp:
+            # Random or made of the value: a changed one would be added to the
+            # object instead of replacing the former
+            relation = attribute['object_relation']
+            attribute['uuid'] = _derived_uuid(
+                element['uuid'], relation, positions[relation]
+            )
+            positions[relation] += 1
         if not from_misp:
             _add_tags(attribute, _context_tags(stix_object))
         if stix_object.get('revoked'):

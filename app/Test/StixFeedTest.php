@@ -364,6 +364,34 @@ class StixFeedTest extends TestCase
         $this->assertSame([900, 500], $timestamps(['info' => 'Changed', 'timestamp' => '900']));
     }
 
+    public function testChangesWithoutANewerDateReachWhatTheEventHolds()
+    {
+        $pull = function ($value) {
+            $feed = $this->local([$this->report([
+                'Attribute' => [
+                    ['uuid' => 'a', 'value' => $value, 'timestamp' => '100'],
+                    ['uuid' => 'b', 'value' => 'same', 'timestamp' => '100'],
+                ],
+                'Object' => [[
+                    'uuid' => 'c',
+                    'timestamp' => '100',
+                    'Attribute' => [['uuid' => 'd', 'value' => $value]],
+                ]],
+            ]), $this->report(['Attribute' => [
+                ['uuid' => 'e', 'value' => 'same', 'timestamp' => '100'],
+            ]], '2c4c2a1b-7b52-4a41-9d6f-0a6cbb1e5f11')]);
+            $manifest = $this->feed->getManifest($feed);
+            $this->assertSame(500, end($manifest)['timestamp']);
+            return $this->feed->downloadEventFromFeed($feed, self::REPORT)['Event'];
+        };
+        $pull('old');
+        $event = $pull('new');
+        $this->assertEquals([101, 100], array_column($event['Attribute'], 'timestamp'));
+        $this->assertEquals(101, $event['Object'][0]['timestamp']);
+        $this->assertArrayNotHasKey('timestamp', $event['Object'][0]['Attribute'][0]);
+        $this->assertSame(501, $event['timestamp']);
+    }
+
     public function testWhatAnotherEventHoldsIsSavedUnderAUuidOfItsOwn()
     {
         $taken = 'aaaaaaaa-0000-4000-8000-000000000001';

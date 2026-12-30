@@ -219,6 +219,47 @@ class Stix2ImportWrapperContract(unittest.TestCase):
             {'name': 'stix:indicator-type="benign"'}, revoked['Tag']
         )
 
+    def test_separate_events_keep_patterns_values_would_misstate(self):
+        mapped = "[file:name = 'a.exe' AND file:hashes.MD5 = '%s']" % ('0' * 32)
+        verbatim = [
+            r"[file:name = 'not\_valid']",
+            "[url:value LIKE '%/probe-%']",
+            "[(file:name = 'a' AND file:parent_directory_ref.path = '/tmp')"
+            " OR directory:path = '/tmp/a']",
+        ]
+        path = self.dir / 'bundle.json'
+        path.write_text(json.dumps({
+            'type': 'bundle',
+            'id': 'bundle--5b2ea4b4-8d8a-4a1d-8b4e-000000000098',
+            'objects': [{
+                'type': 'indicator', 'spec_version': '2.1',
+                'id': f'indicator--5b2ea4b4-8d8a-4a1d-8b4e-00000000006{n}',
+                'created': '2026-01-01T00:00:00.000Z',
+                'modified': '2026-01-01T00:00:00.000Z',
+                'pattern': pattern, 'pattern_type': 'stix',
+                'valid_from': '2026-01-01T00:00:00Z'
+            } for n, pattern in enumerate([mapped, *verbatim])]
+        }))
+        returncode, payload = run_import(path, '--separate-events')
+        self.assertEqual(returncode, 0, payload)
+        event, = json.loads(Path(f'{path}.out').read_text())
+        self.assertFalse(event.get('Attribute'))
+        self.assertEqual(
+            {
+                misp_object['uuid'][-1]: misp_object['name']
+                for misp_object in event['Object']
+            },
+            {'0': 'file', **dict.fromkeys('123', 'stix2-pattern')}
+        )
+        self.assertEqual(
+            [
+                attribute['value'] for misp_object in event['Object']
+                for attribute in misp_object['Attribute']
+                if attribute['type'] == 'stix2-pattern'
+            ],
+            verbatim
+        )
+
     def test_separate_events_refuse_malformed_documents(self):
         for document in ('[]', '{}', '{"objects": [{"type": "report"}]}'):
             path = self.dir / 'malformed.json'

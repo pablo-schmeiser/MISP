@@ -41,9 +41,10 @@ splits the bundle before it and adds what it leaves out.
 |---|---|---|
 | Indicator `id` | attribute or object uuid | yes, see below |
 | Indicator `pattern` | attribute or object, `to_ids` set | what misp-stix maps |
+| Indicator `pattern` that is invalid, uses `LIKE`, or names a file and its folder without a hash | `stix2-pattern` object holding the pattern, as its parts alone would be lost or match something else | yes; STIX 2.0: no |
 | Indicator `name` | | no |
 | `description` | comment | yes |
-| `valid_from`, `valid_until` | first seen, last seen | yes |
+| `valid_from`, `valid_until` | first seen, last seen | yes; without `valid_until`, not a `valid_from` equal to `modified` |
 | `modified` | attribute timestamp | yes |
 | `labels` | attribute tags | yes |
 | `confidence`, markings | attribute tags | yes; a marking the event has is not repeated |
@@ -60,6 +61,9 @@ splits the bundle before it and adds what it leaves out.
 Indicator metadata reaches the attribute or object carrying the Indicator's own
 uuid. A pattern converted into several separate attributes does not get the
 parts added by the script (tags, `revoked`, references).
+
+A change reaches MISP even if the source leaves `modified` as it was. What the
+source no longer holds stays in MISP.
 
 MISP holds the uuid of an attribute or object only once. If another event has
 it already, the copy is saved under a uuid derived from it and the event's.
