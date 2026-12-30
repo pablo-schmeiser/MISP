@@ -26,6 +26,8 @@ from tools.api_contract.contract_tool import (  # noqa: E402
     build_manifest,
     main,
     parse_openapi_paths,
+    parse_openapi_request_bodies,
+    parse_yaml_subset,
 )
 
 
@@ -411,6 +413,153 @@ class FakePyMISP:
         optional = self.contract["endpoints"]["/sharing_groups/add"]["rest_response"]["optional"]
         self.assertIn("description", optional.values())
         self.assertIn("uuid", optional["Organisation"])
+
+    def test_yaml_subset_parser(self) -> None:
+        text = """
+# comment
+a: plain text   # note
+"b": 'it''s: ok'
+c: "x \\"y\\" # z"
+d: >
+  folded: text
+
+  - more
+e:
+- 1
+- k: v
+  l:
+    - nested
+-
+f: [ "1, 2", three ]
+g:
+h: []
+i: {}
+"""
+        self.assertEqual(
+            parse_yaml_subset(text),
+            {"a": "plain text", "b": "it's: ok", "c": 'x "y" # z', "d": None, "e": ["1", {"k": "v", "l": ["nested"]}, ""], "f": ["1, 2", "three"], "g": "", "h": [], "i": {}},
+        )
+
+    def test_yaml_subset_parser_rejects_other_syntax(self) -> None:
+        for text in (
+            "a: &x 1", "a: *x", "a: {b: c}", "a: !!str 1", "a: b: c", "a: one\n  two", 'a: "one\n  two"', "a:\n    b: 1\n  c: 2",
+            "a: 1\na: 2", "a:\n\tb: 1", "<<: x", "? a", "a: [b, [c]]", "a: [b,\n  c]", "---\na: 1", "a: 1\nplain", "a: 1\n- b", ": a: 1",
+        ):
+            with self.subTest(text=text), self.assertRaisesRegex(ValueError, "Unsupported YAML at line"):
+                parse_yaml_subset(text)
+
+    BODY_API = """
+paths:
+  /feeds/enable/{feedId}:
+    post:
+      operationId: enableFeed
+      requestBody:
+        $ref: "#/components/requestBodies/Enable"
+components:
+  requestBodies:
+    Enable:
+      required: false
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Feed"
+  schemas:
+    Feed:
+      allOf:
+        - $ref: "#/components/schemas/Base"
+        - type: object
+          required:
+            - name
+          properties:
+            name:
+              type: string
+            parent:
+              $ref: "#/components/schemas/Feed"
+    Base:
+      type: object
+      properties:
+        url:
+          type: string
+        rules:
+          type: array
+          items:
+            type: object
+            properties:
+              org:
+                type: string
+        target:
+          oneOf:
+            - type: object
+              required: [ id, kind ]
+              properties:
+                id:
+                  type: string
+                kind:
+                  type: string
+            - type: object
+              required: [ id ]
+              properties:
+                id:
+                  type: string
+"""
+
+    def test_request_body_resolution(self) -> None:
+        body = parse_openapi_request_bodies(self.BODY_API)[("/feeds/enable/{feedId}", "POST")]
+        self.assertFalse(body["required"])
+        self.assertEqual(body["required_fields"], {("name",), ("target", "id")})
+        self.assertEqual(
+            body["fields"],
+            {(), ("name",), ("parent",), ("url",), ("rules",), ("rules", "[]"), ("rules", "[]", "org"), ("target",), ("target", "id"), ("target", "kind")},
+        )
+        with self.assertRaisesRegex(ValueError, "Unresolved"):
+            parse_openapi_request_bodies(self.BODY_API.replace("    Base:", "    Other:"))
+
+    def test_diff_request_bodies(self) -> None:
+        added, removed, optional = "Required Parameter Added", "Parameter Removed", "Optional Parameter / Metadata Updated"
+        ref = '      requestBody:\n        $ref: "#/components/requestBodies/Enable"\n'
+        url = "        url:\n          type: string\n"
+        nested = "              org:\n                type: string\n"
+        cases = [
+            ("              type: string\n            parent:", "              type: integer\n            parent:", [], []),
+            ("            - name\n", "            - name\n            - parent\n", [added], []),
+            ("      type: object\n      properties:\n        url:", "      type: object\n      required: [ secret ]\n      properties:\n        secret:\n          type: string\n        url:", [added], []),
+            ("required: [ id ]", "required: [ id, kind ]", [added], []),
+            ("required: [ id ]", "required: [ kind ]", [added], [optional]),
+            (url, "", [removed], []),
+            (nested, "", [removed], []),
+            (url, url + "        extra:\n          type: object\n          required: [ x ]\n          properties:\n            x:\n              type: string\n", [], [optional]),
+            ("          required:\n            - name\n", "", [], [optional]),
+            ("required: false", "required: true", [added], []),
+            ("required: true", "required: false", [], [optional]),
+            (ref, "", [removed], []),
+        ]
+
+        def contract(text):
+            bodies = parse_openapi_request_bodies(text)
+            ops = [
+                {**op, "endpoint_key": "/feeds/enable", "resolved_controller": "FeedsController", "resolved_action": "enable", "request_body": bodies.get((op["path"], op["method"]))}
+                for op in parse_openapi_paths(text)
+            ]
+            return {**self.contract, "openapi_bindings": ops}
+
+        for before, after, breaking, non_breaking in cases:
+            base_text = self.BODY_API.replace("required: false", before) if before == "required: true" else self.BODY_API
+            with self.subTest(before=before, after=after):
+                self.assertIn(before, base_text)
+                res = ContractDiffer().diff(contract(base_text), contract(base_text.replace(before, after, 1)))
+                self.assertEqual([c["change_type"] for c in res["breaking_changes"]], breaking)
+                self.assertEqual([c["change_type"] for c in res["non_breaking_changes"]], non_breaking)
+
+    def test_diff_request_body_in_real_openapi(self) -> None:
+        breaking, non_breaking = self._openapi_diff(
+            "    EnrichEventRequest:\n      required: true", "    EnrichEventRequest:\n      required: false"
+        )
+        self.assertEqual((breaking, non_breaking), ([], [("/events/enrichEvent", "Optional Parameter / Metadata Updated")]))
+        breaking, non_breaking = self._openapi_diff(
+            "              searchDatefrom:", "              searchDateRenamed:"
+        )
+        self.assertEqual(breaking, [("/events/index", "Parameter Removed")])
+        self.assertEqual(non_breaking, [("/events/index", "Optional Parameter / Metadata Updated")])
 
     def test_diff_github_format_separates_warnings_and_summary_file(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

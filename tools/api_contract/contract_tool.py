@@ -54,6 +54,15 @@ _IS_REST_RE = re.compile(r"\$this->(?:_isRest|IndexFilter->isRest)\s*\(")
 _DESCRIBE_RE = re.compile(r"\$this->RestResponse->describe\s*\(")
 
 
+_YAML_DQ = r'"(?:[^"\\]|\\.)*"'
+_YAML_SQ = r"'(?:[^']|'')*'"
+_YAML_KEY_RE = re.compile(rf"""({_YAML_DQ}|{_YAML_SQ}|[^\s"'\[\]{{}}&*!|>@`%?,:#-].*?):(?:\s+(.*))?$""")
+_YAML_QUOTED_RE = re.compile(rf"({_YAML_DQ}|{_YAML_SQ})(?:\s+#.*)?")
+_YAML_BLOCK_RE = re.compile(r"[|>][0-9+-]*(?:\s+#.*)?")
+_YAML_FLOW_ITEM = rf"""(?:{_YAML_DQ}|{_YAML_SQ}|[^\s"'\[\]{{}}&*!|>@`%?,#:-][^\[\]{{}},#:]*)"""
+_YAML_FLOW_RE = re.compile(rf"\[\s*(?:{_YAML_FLOW_ITEM}\s*(?:,\s*{_YAML_FLOW_ITEM}\s*)*)?\](?:\s+#.*)?")
+
+
 def camel_to_snake(name: str) -> str:
     return re.sub(r"(?<!^)(?=[A-Z])", "_", name).lower()
 
@@ -643,6 +652,154 @@ def parse_openapi_paths(yaml_src: str) -> List[Dict[str, Any]]:
     return ops
 
 
+def parse_yaml_subset(src: str) -> Any:
+    """Parse the YAML subset used by openapi.yaml, raising ValueError on any other syntax.
+
+    Scalars stay strings. Block scalars become None because their text is not needed.
+    """
+    lines = src.split("\n")
+    pos = 0
+
+    def fail(reason: str) -> None:
+        raise ValueError(f"Unsupported YAML at line {pos + 1} ({reason}): {lines[pos].strip()[:80] if pos < len(lines) else 'end of file'}")
+
+    def peek() -> Tuple[int, str]:
+        nonlocal pos
+        while pos < len(lines):
+            text = lines[pos].strip(" \r")
+            if text and text[0] != "#":
+                if "\t" in text:
+                    fail("tab character")
+                return len(lines[pos]) - len(lines[pos].lstrip(" ")), text
+            pos += 1
+        return -1, ""
+
+    def unquote(token: str) -> str:
+        if token[0] == "'":
+            return token[1:-1].replace("''", "'")
+        try:
+            return json.loads(token) if token[0] == '"' else token.strip()
+        except ValueError:
+            fail("escape sequence")
+            raise
+
+    def scalar(text: str, parent_indent: int) -> Any:
+        """Consume a value that starts on the current line."""
+        nonlocal pos
+        out: Any = None
+        if _YAML_BLOCK_RE.fullmatch(text):
+            min_indent = 0
+            while pos + 1 < len(lines):
+                nxt = lines[pos + 1]
+                indent = len(nxt) - len(nxt.lstrip(" "))
+                if nxt.strip():
+                    min_indent = min_indent or max(indent, parent_indent + 1)
+                    if indent < min_indent:
+                        break
+                pos += 1
+        elif text[0] in "\"'":
+            if not (m := _YAML_QUOTED_RE.fullmatch(text)):
+                fail("quoted scalar")
+            out = unquote(m.group(1))
+        elif re.fullmatch(r"\{\s*\}(?:\s+#.*)?", text):
+            out = {}
+        elif text[0] == "[":
+            if not _YAML_FLOW_RE.fullmatch(text):
+                fail("flow sequence")
+            out = [unquote(t) for t in re.findall(_YAML_FLOW_ITEM, text[1 : text.rindex("]")])]
+        else:
+            out = re.sub(r"\s+#.*", "", text)
+            if text[0] in "{}]&*!|>@`%," or re.match(r"[-?:](\s|$)", text) or re.search(r":(\s|$)", out):
+                fail("plain scalar")
+        pos += 1
+        return out
+
+    def node(parent_indent: int, in_mapping: bool = False) -> Any:
+        nonlocal pos
+        indent, text = peek()
+        is_seq = text == "-" or text.startswith("- ")
+        if indent <= parent_indent and not (is_seq and in_mapping and indent == parent_indent):
+            return ""
+        if is_seq:
+            items: List[Any] = []
+            while (nxt := peek())[0] == indent and (nxt[1] == "-" or nxt[1].startswith("- ")):
+                lines[pos] = " " * (indent + 1) + nxt[1][1:]
+                items.append(node(indent))
+            if peek()[0] > indent:
+                fail("indentation")
+            return items
+        if not _YAML_KEY_RE.match(text):
+            return scalar(text, parent_indent)
+        mapping: Dict[str, Any] = {}
+        while (nxt := peek())[0] == indent and not (nxt[1] == "-" or nxt[1].startswith("- ")):
+            m = _YAML_KEY_RE.match(nxt[1])
+            if not m or (m.group(1)[0] not in "\"'" and " #" in m.group(1)):
+                fail("mapping key")
+            key, rest = unquote(m.group(1)), m.group(2)
+            if key in mapping or key == "<<":
+                fail("duplicate or merge key")
+            if rest and rest[0] != "#":
+                mapping[key] = scalar(rest, indent)
+            else:
+                pos += 1
+                mapping[key] = node(indent, in_mapping=True)
+        if peek()[0] > indent:
+            fail("indentation")
+        return mapping
+
+    doc = node(-1)
+    if peek()[0] != -1:
+        fail("trailing content")
+    return doc
+
+
+def parse_openapi_request_bodies(yaml_src: str) -> Dict[Tuple[str, str], Dict[str, Any]]:
+    """Map (path, METHOD) to its JSON request body: `required`, all `fields`, and `required_fields`.
+
+    Fields are path tuples; "[]" stands for the items of an array and () for the body itself.
+    """
+    doc = parse_yaml_subset(yaml_src)
+
+    def deref(obj: Dict[str, Any], seen: Tuple[str, ...]) -> Tuple[Dict[str, Any], Tuple[str, ...]]:
+        while "$ref" in obj:
+            ref = obj["$ref"]
+            if ref in seen:
+                return {}, seen
+            seen += (ref,)
+            obj = doc
+            for part in ref.split("/")[1:] if ref.startswith("#/") else [ref]:
+                if not isinstance(obj, dict) or part not in obj:
+                    raise ValueError(f"Unresolved OpenAPI $ref '{ref}'")
+                obj = obj[part]
+        return obj, seen
+
+    def walk(schema: Dict[str, Any], path: Tuple[str, ...], seen: Tuple[str, ...]) -> Tuple[Set[Tuple[str, ...]], Set[Tuple[str, ...]]]:
+        schema, seen = deref(schema, seen)
+        fields, required = {path}, {path + (n,) for n in schema.get("required", [])}
+        subs = [(v, path + (k,)) for k, v in (schema.get("properties") or {}).items()]
+        subs += [(schema["items"], path + ("[]",))] if "items" in schema else []
+        for sub, sub_path in subs + [(v, path) for v in schema.get("allOf", [])]:
+            sub_fields, sub_required = walk(sub, sub_path, seen)
+            fields |= sub_fields
+            required |= sub_required
+        for key in ("oneOf", "anyOf"):
+            branches = [walk(v, path, seen) for v in schema.get(key, [])]
+            fields |= set().union(*(f for f, _ in branches))
+            required |= set.intersection(*(q for _, q in branches)) if branches else set()
+        return fields, required
+
+    bodies: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    for path, item in doc["paths"].items():
+        for verb, op in item.items():
+            if verb.upper() not in HTTP_VERBS or "requestBody" not in op:
+                continue
+            body, _ = deref(op["requestBody"], ())
+            if "application/json" in body["content"]:
+                fields, required = walk(body["content"]["application/json"].get("schema") or {}, (), ())
+                bodies[(path, verb.upper())] = {"required": body.get("required") == "true", "fields": fields, "required_fields": required}
+    return bodies
+
+
 # ---------------------------------------------------------------------------
 # Feature 1: Contract Extractor & URL Resolver
 # ---------------------------------------------------------------------------
@@ -686,11 +843,11 @@ class ContractExtractor:
             if self.loader.exists("app/Controller/Component/RestResponseComponent.php")
             else {}
         )
-        openapi_ops = (
-            parse_openapi_paths(self.loader.read_text("app/webroot/doc/openapi.yaml"))
-            if self.loader.exists("app/webroot/doc/openapi.yaml")
-            else []
-        )
+        openapi_ops: List[Dict[str, Any]] = []
+        if self.loader.exists("app/webroot/doc/openapi.yaml"):
+            yaml_src = self.loader.read_text("app/webroot/doc/openapi.yaml")
+            bodies = parse_openapi_request_bodies(yaml_src)
+            openapi_ops = [{**op, "request_body": bodies.get((op["path"], op["method"]))} for op in parse_openapi_paths(yaml_src)]
 
         raw_controllers = {
             Path(p).stem: extract_php_methods(strip_php_comments(self.loader.read_text(p)))
@@ -1249,6 +1406,14 @@ def _openapi_ops(contract: Dict[str, Any]) -> Dict[str, Dict[str, Dict[str, Any]
     return out
 
 
+def _outermost(paths: Set[Tuple[str, ...]]) -> Set[Tuple[str, ...]]:
+    return {p for p in paths if not any(p[:i] in paths for i in range(len(p)))}
+
+
+def _format_body_fields(paths: Set[Tuple[str, ...]]) -> str:
+    return ", ".join(sorted(".".join(p).replace(".[]", "[]") or "entire body" for p in paths))
+
+
 class ContractDiffer:
     def diff(self, base_contract: Dict[str, Any], head_contract: Dict[str, Any], base_label: str = "base", head_label: str = "head") -> Dict[str, Any]:
         b_eps, h_eps = base_contract["endpoints"], head_contract["endpoints"]
@@ -1341,6 +1506,26 @@ class ContractDiffer:
             b_by, h_by = b_ops.get(path, {}), h_ops.get(path, {})
             lost, gained = ([op for m, op in sorted(x.items()) if m not in y and op["endpoint_key"] not in unpaired] for x, y in ((b_by, h_by), (h_by, b_by)))
             prev, curr = (f"OpenAPI: {', '.join(sorted(x))} {next(iter(x.values()))['path']}" if x else "OpenAPI: none" for x in (b_by, h_by))
+            for m in sorted(b_by.keys() & h_by.keys()):
+                op, no_body = h_by[m], {"required": False, "fields": set(), "required_fields": set()}
+                if op["endpoint_key"] in unpaired:
+                    continue
+                key, ca, label = op["endpoint_key"] or path, ca_of(op), f"OpenAPI {m} {op['path']} body"
+                b_body, h_body = b_by[m]["request_body"] or no_body, h_by[m]["request_body"] or no_body
+                if h_body["required"] and not b_body["required"]:
+                    rec(breaking, key, ca, "Required Parameter Added", f"{label}: {'optional' if b_body['fields'] else 'none'}", "required")
+                removed = _outermost(b_body["fields"] - h_body["fields"])
+                if removed:
+                    rec(breaking, key, ca, "Parameter Removed", f"{label}: {_format_body_fields(removed)}", "removed")
+                newly_required = {f for f in h_body["required_fields"] - b_body["required_fields"] if f[:-1] in b_body["fields"]}
+                if newly_required:
+                    rec(breaking, key, ca, "Required Parameter Added", f"{label}: not required", _format_body_fields(newly_required))
+                added = _outermost(h_body["fields"] - b_body["fields"]) - newly_required
+                if added:
+                    rec(non_breaking, key, ca, "Optional Parameter / Metadata Updated", f"{label}: undocumented", _format_body_fields(added))
+                relaxed = (b_body["required_fields"] - h_body["required_fields"]) & h_body["fields"]
+                if relaxed or (b_body["required"] and not h_body["required"] and h_body["fields"]):
+                    rec(non_breaking, key, ca, "Optional Parameter / Metadata Updated", f"{label}: required", f"optional: {_format_body_fields(relaxed or {()})}")
             if not lost and not gained:
                 continue
             op = (lost or gained)[0]
@@ -1466,10 +1651,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         try:
             base_loader: SourceLoader = GitRevisionLoader(repo_root, args.base)
             head_loader: SourceLoader = loader if args.head.upper() == "WORKTREE" else GitRevisionLoader(repo_root, args.head)
-        except RuntimeError as exc:
+            base_contract, head_contract = ContractExtractor(base_loader).extract(), ContractExtractor(head_loader).extract()
+        except (RuntimeError, ValueError) as exc:
             print(f"Error: {exc}", file=sys.stderr)
             return 1
-        diff_res = ContractDiffer().diff(ContractExtractor(base_loader).extract(), ContractExtractor(head_loader).extract(), args.base, args.head)
+        diff_res = ContractDiffer().diff(base_contract, head_contract, args.base, args.head)
         if args.format == "json":
             print(json.dumps(diff_res, indent=2, sort_keys=True))
         elif args.format == "github":
