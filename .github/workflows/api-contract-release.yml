@@ -1,0 +1,35 @@
+name: api-contract-release
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  release-notes:
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.event.release.tag_name }}
+      REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Upload the endpoint manifest
+        run: gh release upload "$TAG" api_endpoints_manifest.json --clobber
+
+      - name: Add API contract changes to the release notes
+        run: |
+          [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::notice::Not a version tag, no diff."; exit 0; }
+          # 2.5.x and 3.0.x are released in parallel: compare within one line.
+          prev=$(git tag -l "${TAG%.*}.*" --sort=v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | awk -v t="$TAG" '$0 == t { print p } { p = $0 }')
+          # First release of a line: nearest earlier reachable tag.
+          [[ $prev ]] || prev=$(git describe --tags --abbrev=0 --match 'v[0-9]*' "$TAG^") || { echo "::notice::No previous release, no diff."; exit 0; }
+          diff="$RUNNER_TEMP/api_contract_changes.md"
+          python3 tools/api_contract/contract_tool.py diff --base "$prev" --head "$TAG" --format markdown > "$diff"
+          python3 tools/api_contract/release_notes.py "$TAG" "$diff" "$REPO_URL"

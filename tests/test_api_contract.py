@@ -26,6 +26,7 @@ from tools.api_contract.contract_tool import (  # noqa: E402
     main,
     parse_openapi_paths,
 )
+from tools.api_contract.release_notes import END, START, merge_notes  # noqa: E402
 
 
 class OverlayLoader(SourceLoader):
@@ -282,6 +283,20 @@ class FakePyMISP:
             self.assertIn("::warning ", stdout_txt)
             self.assertNotIn("::warning", summary_txt)
             self.assertIn("| `/servers/pull` |", summary_txt)
+
+
+class ReleaseNotesTest(unittest.TestCase):
+    def test_append_and_rerun_keep_hand_written_text(self) -> None:
+        body = "# Notes\r\n\r\nBy hand \\1\r\n"
+        once = merge_notes(body, "diff one")
+        self.assertTrue(once.startswith(body))
+        twice = merge_notes(once + "\nadded later", "diff two")
+        self.assertEqual(twice, once.replace("diff one", "diff two") + "\nadded later")
+
+    def test_stray_start_marker_does_not_swallow_text(self) -> None:
+        body = f"{START}\nby hand"
+        twice = merge_notes(merge_notes(body, "one"), "two")
+        self.assertEqual(twice, f"{body}\n\n{START}\ntwo\n{END}")
 
 
 if __name__ == "__main__":
