@@ -307,11 +307,11 @@ def parse_php_array_literal(clean_src: str, start_idx: int) -> Tuple[Any, int]:
             tok = m.group(0)
             end_pos = m.end()
             if tok in (")", "]"):
-                if has_pending and not is_dict:
+                if has_pending:
                     items.append(pending)
-                return (mapping if is_dict else items), end_pos
+                return ({**{str(i): v for i, v in enumerate(items)}, **mapping} if is_dict else items), end_pos
             if tok == ",":
-                if has_pending and not is_dict:
+                if has_pending:
                     items.append(pending)
                     has_pending = False
                 continue
@@ -1210,6 +1210,45 @@ def _format_methods(enforced: Sequence[str], rest_enforced: Sequence[str], descr
     return f"Unrestricted (describe-only: {', '.join(sorted(describe_only))})" if describe_only else "Unrestricted (GET/POST)"
 
 
+def _allowed_methods(ep: Dict[str, Any]) -> Set[str]:
+    return (set(ep["enforced_methods"]) | set(ep["rest_enforced_methods"]) or HTTP_VERBS) - set(ep["describe_only_methods"])
+
+
+def _min_args(params: Sequence[Dict[str, Any]]) -> int:
+    return max((i for i, p in enumerate(params, 1) if p["required"]), default=0)
+
+
+def _format_params(params: Sequence[Dict[str, Any]]) -> str:
+    return ", ".join(p["name"] + ("" if p["required"] else "?") for p in params) or "none"
+
+
+def _payload_fields(spec: Any) -> Set[str]:
+    """Flatten a RestResponse mandatory/optional list, nested field groups included, to dotted names."""
+    if isinstance(spec, list):
+        return {str(x) for x in spec}
+    out: Set[str] = set()
+    for k, v in (spec or {}).items():
+        if isinstance(v, (list, dict)):
+            out |= _payload_fields(v) if k == "OR" else {k} | {f"{k}.{f}" for f in _payload_fields(v)}
+        else:
+            out.add(str(v))
+    return out
+
+
+def _required_groups(mandatory: Any) -> List[Set[str]]:
+    """Each group is satisfied by sending any one of its fields."""
+    any_of = _payload_fields(mandatory["OR"]) if isinstance(mandatory, dict) and "OR" in mandatory else set()
+    return [{f} for f in _payload_fields(mandatory) - any_of] + ([any_of] if any_of else [])
+
+
+def _openapi_ops(contract: Dict[str, Any]) -> Dict[str, Dict[str, Dict[str, Any]]]:
+    """Map each OpenAPI path, ignoring the names of its placeholders, to its operations by verb."""
+    out: Dict[str, Dict[str, Dict[str, Any]]] = {}
+    for op in contract["openapi_bindings"]:
+        out.setdefault(re.sub(r"\{[^}]*\}", "{}", op["path"]), {})[op["method"]] = op
+    return out
+
+
 class ContractDiffer:
     def diff(self, base_contract: Dict[str, Any], head_contract: Dict[str, Any], base_label: str = "base", head_label: str = "head") -> Dict[str, Any]:
         b_eps, h_eps = base_contract["endpoints"], head_contract["endpoints"]
@@ -1219,8 +1258,22 @@ class ContractDiffer:
         def rec(bucket: List[Dict[str, str]], ep: str, ca: str, ctype: str, prev: str, curr: str) -> None:
             bucket.append({"endpoint": ep, "controller_action": ca, "change_type": ctype, "previous": prev, "current": curr})
 
+        def inherited(contract: Dict[str, Any], ep: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+            if ep is None or ep["controller"] not in contract["controllers"] or ep["action"] not in contract["inherited_actions"]:
+                return None
+            return {**contract["inherited_actions"][ep["action"]], "controller": ep["controller"], "acl_defined": False}
+
+        pairs = []
         for key in sorted(set(b_eps) | set(h_eps)):
             b, h = b_eps.get(key), h_eps.get(key)
+            pairs.append((key, b or inherited(base_contract, h), h or inherited(head_contract, b)))
+        b_inh, h_inh = base_contract["inherited_actions"], head_contract["inherited_actions"]
+        pairs += [(f"/{{controller}}/{name}", b_inh.get(name), h_inh.get(name)) for name in sorted(set(b_inh) | set(h_inh))]
+        unpaired: Set[str] = set()
+
+        for key, b, h in pairs:
+            if b is None or h is None:
+                unpaired.add(key)
             if b is not None and h is None:
                 rec(breaking, key, f"{b['controller']}::{b['action']}", "Endpoint Removed", "Present", "Removed")
                 continue
@@ -1230,43 +1283,77 @@ class ContractDiffer:
             assert b is not None and h is not None
             ca = f"{h['controller']}::{h['action']}"
 
-            b_eff = set(b["enforced_methods"]) | set(b["rest_enforced_methods"])
-            h_eff = set(h["enforced_methods"]) | set(h["rest_enforced_methods"])
-            b_desc, h_desc = set(b["describe_only_methods"]), set(h["describe_only_methods"])
+            b_allowed, h_allowed = _allowed_methods(b), _allowed_methods(h)
             prev_m = _format_methods(b["enforced_methods"], b["rest_enforced_methods"], b["describe_only_methods"])
             curr_m = _format_methods(h["enforced_methods"], h["rest_enforced_methods"], h["describe_only_methods"])
-            if (not b_eff and h_eff) or (b_eff and h_eff and h_eff < b_eff) or (h_desc - b_desc):
+            if b_allowed - h_allowed:
                 rec(breaking, key, ca, "HTTP Method Restricted", prev_m, curr_m)
-            elif (b_eff and not h_eff) or (b_eff and h_eff and h_eff > b_eff):
+            elif h_allowed - b_allowed:
                 rec(non_breaking, key, ca, "HTTP Method Relaxed", prev_m, curr_m)
 
-            b_req = {p["name"] for p in b["parameters"] if p["required"]}
-            h_req = {p["name"] for p in h["parameters"] if p["required"]}
-            b_all, h_all = {p["name"] for p in b["parameters"]}, {p["name"] for p in h["parameters"]}
-            if h_req - b_req:
-                rec(breaking, key, ca, "Required Parameter Added", ", ".join(sorted(b_req)) or "none", ", ".join(sorted(h_req)))
-            elif (h_all - b_all) - h_req:
-                rec(non_breaking, key, ca, "Optional Parameter / Metadata Updated", ", ".join(sorted(b_all)) or "none", ", ".join(sorted(h_all)))
+            b_par, h_par = b["parameters"], h["parameters"]
+            b_pos, h_pos = ({p["name"]: i for i, p in enumerate(ps)} for ps in (b_par, h_par))
+            prev_p, curr_p = _format_params(b_par), _format_params(h_par)
+            if _min_args(h_par) > _min_args(b_par):
+                rec(breaking, key, ca, "Required Parameter Added", prev_p, curr_p)
+            if len(h_par) < len(b_par):
+                rec(breaking, key, ca, "Parameter Removed", prev_p, curr_p)
+            elif any(h_pos[n] != b_pos[n] for n in b_pos.keys() & h_pos.keys()):
+                rec(breaking, key, ca, "Parameter Reordered", prev_p, curr_p)
+            elif _min_args(h_par) < _min_args(b_par) or (len(h_par) > len(b_par) and _min_args(h_par) == _min_args(b_par)):
+                rec(non_breaking, key, ca, "Optional Parameter / Metadata Updated", prev_p, curr_p)
 
-            b_rr, h_rr = b.get("rest_response") or {}, h.get("rest_response") or {}
-            if b_rr and h_rr:
-                norm_m = lambda arr: {json.dumps(x, sort_keys=True) if isinstance(x, dict) else str(x) for x in (arr or [])}
-                b_mand, h_mand = norm_m(b_rr.get("mandatory")), norm_m(h_rr.get("mandatory"))
-                if h_mand - b_mand:
-                    rec(breaking, key, ca, "Required Parameter Added", f"mandatory={sorted(b_mand)}", f"mandatory={sorted(h_mand)}")
-            elif not b_rr and h_rr:
-                rec(non_breaking, key, ca, "Optional Parameter / Metadata Updated", "RestResponse: none", f"RestResponse documented ({h_rr.get('method') or 'n/a'})")
+            b_routes, h_routes = set(b.get("routes", [])), set(h.get("routes", []))
+            if b_routes and h_routes and b_routes - h_routes:
+                rec(breaking, key, ca, "Endpoint Removed", f"Routes: {', '.join(sorted(b_routes))}", f"Routes: {', '.join(sorted(h_routes))}")
 
-            b_oa = {o["path"] for o in b.get("openapi", [])}
-            h_oa = {o["path"] for o in h.get("openapi", [])}
-            if b_oa - h_oa:
-                rec(breaking, key, ca, "Endpoint Removed", f"OpenAPI paths: {', '.join(sorted(b_oa))}", f"OpenAPI paths: {', '.join(sorted(h_oa)) or 'removed'}")
-            elif h_oa - b_oa:
-                rec(non_breaking, key, ca, "Optional Parameter / Metadata Updated", f"OpenAPI paths: {', '.join(sorted(b_oa)) or 'none'}", f"OpenAPI paths: {', '.join(sorted(h_oa))}")
-
-            if b.get("acl_defined") and h.get("acl_defined") and _is_acl_tightened(b["acl"], h["acl"]):
+            if b.get("acl_defined", True) and h.get("acl_defined", True) and _is_acl_tightened(b["acl"], h["acl"]):
                 rec(breaking, key, ca, "ACL Permission Tightened", json.dumps(b["acl"]), json.dumps(h["acl"]))
 
+        def ca_of(binding: Dict[str, Any]) -> str:
+            return f"{binding['resolved_controller']}::{binding['resolved_action']}"
+
+        b_rrs, h_rrs = ({r["endpoint_key"]: r for r in c["rest_response_bindings"] if r["endpoint_key"] not in unpaired | {None}} for c in (base_contract, head_contract))
+        for key in sorted(set(b_rrs) | set(h_rrs)):
+            if key not in b_rrs:
+                rec(non_breaking, key, ca_of(h_rrs[key]), "Optional Parameter / Metadata Updated", "RestResponse: none", f"RestResponse documented ({h_rrs[key]['method'] or 'n/a'})")
+                continue
+            b_rr, h_rr = b_rrs[key], h_rrs.get(key, {})
+            ca = ca_of(b_rr)
+            b_req, h_req = _required_groups(b_rr["mandatory"]), _required_groups(h_rr.get("mandatory"))
+            b_fields = _payload_fields(b_rr["mandatory"]) | _payload_fields(b_rr["optional"])
+            h_fields = _payload_fields(h_rr.get("mandatory")) | _payload_fields(h_rr.get("optional"))
+            prev, curr = (f"mandatory={json.dumps(rr['mandatory'])}, optional={json.dumps(rr['optional'])}" if rr else "removed" for rr in (b_rr, h_rr))
+            if not all(any(bg <= g for bg in b_req) for g in h_req):
+                rec(breaking, key, ca, "Required Parameter Added", prev, curr)
+            if b_fields - h_fields:
+                rec(breaking, key, ca, "Parameter Removed", f"RestResponse fields: {', '.join(sorted(b_fields - h_fields))}", "removed")
+            relaxed = any(g <= h_fields and not any(hg <= g for hg in h_req) for g in b_req)
+            if relaxed or h_fields - b_fields - set().union(*h_req):
+                rec(non_breaking, key, ca, "Optional Parameter / Metadata Updated", prev, curr)
+
+        def worked(op: Dict[str, Any]) -> bool:
+            ep = b_eps.get(op["endpoint_key"]) or b_inh.get(op["resolved_action"])
+            return ep is None or op["method"] in _allowed_methods(ep)
+
+        b_ops, h_ops = _openapi_ops(base_contract), _openapi_ops(head_contract)
+        for path in sorted(set(b_ops) | set(h_ops)):
+            b_by, h_by = b_ops.get(path, {}), h_ops.get(path, {})
+            lost, gained = ([op for m, op in sorted(x.items()) if m not in y and op["endpoint_key"] not in unpaired] for x, y in ((b_by, h_by), (h_by, b_by)))
+            prev, curr = (f"OpenAPI: {', '.join(sorted(x))} {next(iter(x.values()))['path']}" if x else "OpenAPI: none" for x in (b_by, h_by))
+            if not lost and not gained:
+                continue
+            op = (lost or gained)[0]
+            if lost and not h_by:
+                bucket, ctype = breaking, "Endpoint Removed"
+            elif any(worked(o) for o in lost):
+                bucket, ctype = breaking, "HTTP Method Restricted"
+            else:
+                bucket, ctype = non_breaking, "Optional Parameter / Metadata Updated"
+            rec(bucket, op["endpoint_key"] or path, ca_of(op), ctype, prev, curr)
+
+        breaking.sort(key=lambda c: c["endpoint"])
+        non_breaking.sort(key=lambda c: c["endpoint"])
         return {"base": base_label, "head": head_label, "breaking_changes": breaking, "non_breaking_changes": non_breaking}
 
 

@@ -19595,6 +19595,13 @@
         "method": "POST",
         "operation_id": "addSharingGroup",
         "optional": {
+          "0": "description",
+          "1": "uuid",
+          "2": "organisation_uuid",
+          "3": "active",
+          "4": "created",
+          "5": "modified",
+          "6": "roaming",
           "Organisation": [
             "uuid",
             "name",
@@ -19830,6 +19837,15 @@
         "method": "POST",
         "operation_id": "editSharingGroup",
         "optional": {
+          "0": "name",
+          "1": "releasability",
+          "2": "description",
+          "3": "uuid",
+          "4": "organisation_uuid",
+          "5": "active",
+          "6": "created",
+          "7": "modified",
+          "8": "roaming",
           "SharingGroupOrg": [
             "uuid",
             "name",

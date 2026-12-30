@@ -1,6 +1,7 @@
 """Unit and regression tests for tools/api_contract/contract_tool.py."""
 
 import contextlib
+import copy
 import io
 import json
 import subprocess
@@ -257,6 +258,159 @@ class FakePyMISP:
             eps2,
             {"/servers/pull", "/servers/push", "/servers/cache", "/servers/updateJSON"},
         )
+
+    def _diff(self, mutate):
+        head = copy.deepcopy(self.contract)
+        mutate(head)
+        res = ContractDiffer().diff(self.contract, head)
+        return tuple([(c["endpoint"], c["change_type"]) for c in res[k]] for k in ("breaking_changes", "non_breaking_changes"))
+
+    def _diff_endpoint(self, key, before, after):
+        base, head = copy.deepcopy(self.contract), copy.deepcopy(self.contract)
+        base["endpoints"][key].update(before)
+        head["endpoints"][key].update(after)
+        res = ContractDiffer().diff(base, head)
+        return tuple([c["change_type"] for c in res[k]] for k in ("breaking_changes", "non_breaking_changes"))
+
+    def test_diff_identical_contracts_is_empty(self) -> None:
+        self.assertEqual(self._diff(lambda c: None), ([], []))
+
+    def test_diff_method_changes(self) -> None:
+        def fields(enforced, describe=()):
+            return {"enforced_methods": list(enforced), "describe_only_methods": list(describe)}
+
+        restricted, relaxed = (["HTTP Method Restricted"], []), ([], ["HTTP Method Relaxed"])
+        cases = [
+            (fields(["POST"]), fields(["PUT"]), restricted),
+            (fields(["GET", "POST"]), fields(["POST", "PUT"]), restricted),
+            (fields([]), fields(["POST"]), restricted),
+            (fields([]), fields([], ["GET"]), restricted),
+            (fields(["POST"]), fields(["POST", "PUT"]), relaxed),
+            (fields([], ["GET"]), fields([]), relaxed),
+            (fields(["POST"], ["GET"]), fields(["PUT"], ["GET"]), restricted),
+            (fields(["POST"]), fields(["PUT"], ["GET"]), restricted),
+            (fields(["GET", "POST"]), fields(["GET", "POST", "PUT"], ["GET"]), restricted),
+            (fields(["POST"]), fields([], ["GET"]), relaxed),
+            (fields(["POST"]), fields(["POST"], ["GET"]), ([], [])),
+        ]
+        for before, after, expected in cases:
+            with self.subTest(before=before, after=after):
+                self.assertEqual(self._diff_endpoint("/feeds/enable", before, after), expected)
+
+    def test_diff_positional_parameters(self) -> None:
+        def params(spec):
+            return {"parameters": [{"name": n.rstrip("?"), "required": not n.endswith("?"), "default": None} for n in spec.split()]}
+
+        optional = "Optional Parameter / Metadata Updated"
+        cases = [
+            ("id", "feedId", [], []),
+            ("id", "id other", ["Required Parameter Added"], []),
+            ("id?", "id", ["Required Parameter Added"], []),
+            ("id", "id?", [], [optional]),
+            ("id", "id other?", [], [optional]),
+            ("id other?", "id", ["Parameter Removed"], []),
+            ("id a? b?", "id b?", ["Parameter Removed"], []),
+            ("id a?", "a id?", ["Parameter Reordered"], []),
+            ("id", "type id?", ["Parameter Reordered"], []),
+            ("type? id", "type id", [], []),
+        ]
+        for before, after, breaking, non_breaking in cases:
+            with self.subTest(before=before, after=after):
+                self.assertEqual(self._diff_endpoint("/feeds/enable", params(before), params(after)), (breaking, non_breaking))
+
+    def test_diff_inherited_actions(self) -> None:
+        key = "/{controller}/restSearch"
+        self.assertEqual(self._diff(lambda c: c["inherited_actions"].pop("restSearch")), ([(key, "Endpoint Removed")], []))
+        self.assertEqual(
+            self._diff(lambda c: c["inherited_actions"]["restSearch"].update(enforced_methods=["POST"])),
+            ([(key, "HTTP Method Restricted")], []),
+        )
+
+    def test_diff_override_of_inherited_action(self) -> None:
+        override = copy.deepcopy(self.contract["endpoints"]["/feeds/enable"])
+        override.update(action="restSearch", enforced_methods=[], describe_only_methods=[], parameters=[])
+        restricted = {**override, "enforced_methods": ["POST"]}
+        for before, after, expected in (
+            (None, override, []),
+            (override, None, []),
+            (None, restricted, ["HTTP Method Restricted"]),
+        ):
+            base, head = copy.deepcopy(self.contract), copy.deepcopy(self.contract)
+            for contract, ep in ((base, before), (head, after)):
+                if ep:
+                    contract["endpoints"]["/feeds/restSearch"] = ep
+            res = ContractDiffer().diff(base, head)
+            self.assertEqual([c["change_type"] for c in res["breaking_changes"]], expected)
+            self.assertEqual(res["non_breaking_changes"], [])
+
+    def test_diff_dropped_route(self) -> None:
+        self.assertEqual(
+            self._diff(lambda c: c["endpoints"]["/feeds/index"]["routes"].remove("/feeds")),
+            ([("/feeds/index", "Endpoint Removed")], []),
+        )
+
+    def _openapi_diff(self, old, new):
+        text = self.loader.read_text("app/webroot/doc/openapi.yaml")
+        self.assertIn(old, text)
+        overlay = OverlayLoader(self.loader, {"app/webroot/doc/openapi.yaml": text.replace(old, new, 1)})
+        head = ContractExtractor(overlay).extract()
+        return self._diff(lambda c: c.update(head))
+
+    def test_diff_openapi_operations(self) -> None:
+        for path, key in (("/attributes/restSearch", "/attributes/restSearch"), ("/feeds/enable/{feedId}", "/feeds/enable")):
+            self.assertEqual(
+                self._openapi_diff(f"  {path}:\n    post:", f"  {path}:\n    put:"),
+                ([(key, "HTTP Method Restricted")], []),
+            )
+        self.assertEqual(
+            self._openapi_diff("  /attributes/restSearch:", "  /attributes/other:")[0],
+            [("/attributes/restSearch", "Endpoint Removed")],
+        )
+        self.assertEqual(self._openapi_diff("  /feeds/enable/{feedId}:", "  /feeds/enable/{id}:"), ([], []))
+
+    def test_diff_openapi_correction_of_rejected_verb_is_not_breaking(self) -> None:
+        base = copy.deepcopy(self.contract)
+        for op in base["openapi_bindings"]:
+            if op["path"] == "/feeds/enable/{feedId}":
+                op["method"] = "GET"
+        res = ContractDiffer().diff(base, self.contract)
+        self.assertEqual(res["breaking_changes"], [])
+        self.assertEqual([c["endpoint"] for c in res["non_breaking_changes"]], ["/feeds/enable"])
+
+    def _rest_response_diff(self, before, after):
+        base, head = copy.deepcopy(self.contract), copy.deepcopy(self.contract)
+        for contract, spec in ((base, before), (head, after)):
+            rr = next(r for r in contract["rest_response_bindings"] if r["endpoint_key"] == "/attributes/restSearch")
+            if spec is None:
+                contract["rest_response_bindings"].remove(rr)
+            else:
+                rr.update(mandatory=spec[0], optional=spec[1])
+        res = ContractDiffer().diff(base, head)
+        return tuple([c["change_type"] for c in res[k]] for k in ("breaking_changes", "non_breaking_changes"))
+
+    def test_diff_rest_response_fields(self) -> None:
+        added, removed, optional = "Required Parameter Added", "Parameter Removed", "Optional Parameter / Metadata Updated"
+        cases = [
+            ((["a"], ["b"]), (["a"], []), [removed], []),
+            ((["a"], ["b"]), ([], ["b"]), [removed], []),
+            ((["a"], ["b"]), None, [removed], []),
+            ((["a"], ["b"]), (["a", "b"], []), [added], []),
+            ((["a"], ["b"]), ([], ["a", "b"]), [], [optional]),
+            ((["a"], ["b"]), (["a"], ["b", "c"]), [], [optional]),
+            (None, (["a"], ["b"]), [], [optional]),
+            (({"OR": ["a", "b"]}, []), ({"OR": ["a", "b", "c"]}, []), [], [optional]),
+            (({"OR": ["a", "b"]}, []), (["a"], ["b"]), [added], []),
+            (([], {"0": "x", "Org": ["a", "b"]}), ([], {"0": "x", "Org": ["a"]}), [removed], []),
+            (([], {"0": "x", "1": "y"}), ([], ["y", "x"]), [], []),
+        ]
+        for before, after, breaking, non_breaking in cases:
+            with self.subTest(before=before, after=after):
+                self.assertEqual(self._rest_response_diff(before, after), (breaking, non_breaking))
+
+    def test_mixed_php_array_keeps_positional_entries(self) -> None:
+        optional = self.contract["endpoints"]["/sharing_groups/add"]["rest_response"]["optional"]
+        self.assertIn("description", optional.values())
+        self.assertIn("uuid", optional["Organisation"])
 
     def test_diff_github_format_separates_warnings_and_summary_file(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
