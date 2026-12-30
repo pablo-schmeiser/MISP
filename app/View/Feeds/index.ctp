@@ -51,7 +51,7 @@ if ($isSiteAdmin) {
     ];
     $headerActions[] = [
         'type' => 'action',
-        'label' => __('Cache MISP feeds'),
+        'label' => __('Cache MISP/STIX/TAXII feeds'),
         'icon' => 'file-code',
         'url' => $baseurl . '/feeds/cacheFeeds/misp',
     ];

@@ -151,7 +151,7 @@ echo $this->Form->create('Task', array_merge(
                 <div class="col-md-6 optionalField" id="FeedScope" style="display:none;">
                     <?= $this->Form->label('feed_scope', __('Scope'), ['class' => 'form-label fw-semibold']) ?>
                     <?= $this->Form->select('feed_scope', [
-                        'freetext' => __('Freetext'), 'csv' => __('CSV'), 'misp' => __('MISP'), 'all' => __('All'),
+                        'freetext' => __('Freetext'), 'csv' => __('CSV'), 'misp' => __('MISP/STIX/TAXII'), 'all' => __('All'),
                     ], ['class' => 'form-select bg-light', 'id' => 'TaskFeedScope', 'value' => $feedScopeSel, 'empty' => false]) ?>
                 </div>
 

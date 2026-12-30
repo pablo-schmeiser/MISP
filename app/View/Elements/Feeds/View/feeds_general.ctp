@@ -9,6 +9,8 @@ $formats = [
     'misp' => ['MISP', 'misp-icon misp-icon-event misp-simple'],
     'freetext' => [__('Freetext'), 'fas fa-align-left'],
     'csv' => ['CSV', 'fas fa-table'],
+    'stix' => ['STIX', 'fas fa-file-code'],
+    'taxii' => ['TAXII 2.1', 'fas fa-share-nodes'],
 ];
 $sources = [
     'network' => [__('Network'), 'fas fa-globe'],

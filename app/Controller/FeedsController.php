@@ -556,7 +556,7 @@ class FeedsController extends AppController
             ],
             'afterFind' => function (array $feed) {
                 $feed['Feed']['settings'] = json_decode($feed['Feed']['settings'], true);
-                if ($feed['Feed']['source_format'] == 'misp' && empty($feed['Feed']['rules'])) {
+                if (in_array($feed['Feed']['source_format'], Feed::EVENT_FORMATS, true) && empty($feed['Feed']['rules'])) {
                     $feed['Feed']['rules'] = json_encode(Feed::DEFAULT_FEED_PULL_RULES);
                 }
 
@@ -767,7 +767,7 @@ class FeedsController extends AppController
                 }
             }
             $message = __('Fetching the feed has successfully completed.');
-            if ($this->Feed->data['Feed']['source_format'] == 'misp') {
+            if (in_array($this->Feed->data['Feed']['source_format'], Feed::EVENT_FORMATS, true)) {
                 if (isset($result['add']['successes'])) {
                     $message .= ' Downloaded ' . $result['add']['successes'] . ' new event(s).';
                 }
@@ -833,7 +833,7 @@ class FeedsController extends AppController
                     continue;
                 }
                 $message = __('Fetching the feed has successfully completed.');
-                if ($this->Feed->data['Feed']['source_format'] == 'misp') {
+                if (in_array($this->Feed->data['Feed']['source_format'], Feed::EVENT_FORMATS, true)) {
                     if (isset($result['add']['successes'])) {
                         $message .= ' Downloaded ' . $result['add']['successes'] . ' new event(s).';
                     }
@@ -1183,7 +1183,7 @@ class FeedsController extends AppController
         if ($this->request->is('post')) {
             $params = $this->request->data['Feed'];
         }
-        if ($feed['Feed']['source_format'] === 'misp') {
+        if (in_array($feed['Feed']['source_format'], Feed::EVENT_FORMATS, true)) {
             return $this->__previewIndex($feed, $params);
         } elseif (in_array($feed['Feed']['source_format'], ['freetext', 'csv'], true)) {
             return $this->__previewFreetext($feed);
@@ -1430,7 +1430,7 @@ class FeedsController extends AppController
             'conditions' => ['id' => $feedId],
             'recursive' => -1,
         ]);
-        if (empty($feed) || !$this->__canViewFeed($feed) || $feed['Feed']['source_format'] !== 'misp') {
+        if (empty($feed) || !$this->__canViewFeed($feed) || !in_array($feed['Feed']['source_format'], Feed::EVENT_FORMATS, true)) {
             throw new NotFoundException(__('Invalid feed.'));
         }
         // Each event is a download: don't hold the session lock meanwhile.

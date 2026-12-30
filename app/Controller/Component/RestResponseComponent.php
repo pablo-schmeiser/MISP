@@ -1941,7 +1941,7 @@ class RestResponseComponent extends Component
                 'input' => 'text',
                 'type' => 'string',
                 'operators' => array('equal'),
-                'values' => array( 'misp' => 'MISP Feed', 'freetext' => 'Freetext Parsed Feed', 'csv' => 'CSV Parsed Feed')
+                'values' => array( 'misp' => 'MISP Feed', 'freetext' => 'Freetext Parsed Feed', 'csv' => 'CSV Parsed Feed', 'stix' => 'STIX Document', 'taxii' => 'TAXII 2.1 Collection')
             ),
             'strict_tag_name_only' => array(
                 'input' => 'radio',

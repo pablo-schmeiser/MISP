@@ -41,6 +41,14 @@ $formatMeta = [
         'icon' => 'fas fa-table-cells',
         'hint' => __('Indicators are read from the columns you point at below.'),
     ],
+    'stix' => [
+        'icon' => 'fas fa-file-code',
+        'hint' => __('A STIX 1.x or 2.x document is converted into one event, which later pulls update.'),
+    ],
+    'taxii' => [
+        'icon' => 'fas fa-share-nodes',
+        'hint' => __('The objects of a TAXII 2.1 collection are converted into one event. The URL is the collection URL.'),
+    ],
 ];
 $sourceMeta = [
     'misp-modules' => [
@@ -344,7 +352,7 @@ echo $this->Form->create('Feed', [
             </div>
         </div>
 
-        <!-- ── PARSING TARGET (freetext / csv) ─────────────────── -->
+        <!-- ── PARSING TARGET (freetext / csv / stix / taxii) ─────────────────── -->
         <div class="w-100  optionalField" id="TargetSection" style="display:none;">
             <?= $this->element('genericElementsBS5/Forms/section_label', [
                 'accent' => 'primary',
@@ -542,6 +550,9 @@ echo $this->Form->create('Feed', [
         path: <?= json_encode(__('Path on this server')) ?>,
         urlPlaceholder: <?= json_encode('https://example.org/feed.json') ?>,
         pathPlaceholder: <?= json_encode('/var/lib/misp/feed.txt') ?>,
+        stixUrlPlaceholder: <?= json_encode('https://example.org/bundle.json') ?>,
+        stixPathPlaceholder: <?= json_encode('/var/lib/misp/bundle.json') ?>,
+        taxiiUrlPlaceholder: <?= json_encode('https://example.org/api1/collections/<collection id>/', JSON_HEX_TAG) ?>,
         nameRequired: <?= json_encode(__('Please provide a name for the feed.')) ?>,
         sourceRequired: <?= json_encode(__('Please provide the URL or path of the feed.')) ?>,
         providerRequired: <?= json_encode(__('Please provide the name of the provider.')) ?>,
@@ -589,12 +600,16 @@ echo $this->Form->create('Feed', [
     function feedFormUpdate() {
         optional.forEach(hide);
         var gathering = el('FeedInputSource').value === 'misp-modules';
+        var local = el('FeedInputSource').value === 'local';
         var fmt = el('FeedSourceFormat');
         if (fmt) {
             if (gathering) { fmt.value = 'misp'; }
+            // TAXII is network only.
+            if (local && fmt.value === 'taxii') { fmt.value = 'stix'; }
             // CakePHP expects source_format in the POST even when it is fixed.
             fmt.querySelectorAll('option').forEach(function (option) {
-                option.disabled = gathering && option.value !== 'misp';
+                option.disabled = (gathering && option.value !== 'misp')
+                    || (local && option.value === 'taxii');
             });
         }
         var cache = el('FeedCachingEnabled');
@@ -613,6 +628,8 @@ echo $this->Form->create('Feed', [
             var fe = el('FeedFixedEvent');
             if (fe && fe.value != 0) { show('TargetEventDiv'); show('DeltaMergeDiv'); }
             if (fmtVal === 'csv') { show('settingsCsvValueDiv'); show('settingsCsvDelimiterDiv'); }
+        } else if (fmtVal === 'stix' || fmtVal === 'taxii') {
+            show('TargetSection'); show('OrgcDiv'); show('PublishDiv');
         }
 
         var src = el('FeedInputSource');
@@ -632,8 +649,13 @@ echo $this->Form->create('Feed', [
             urlIcon.style.fontSize = '.8rem';
         }
         if (urlInput) {
-            urlInput.setAttribute('placeholder',
-                isLocal ? L.pathPlaceholder : L.urlPlaceholder);
+            var placeholder = isLocal ? L.pathPlaceholder : L.urlPlaceholder;
+            if (fmtVal === 'stix') {
+                placeholder = isLocal ? L.stixPathPlaceholder : L.stixUrlPlaceholder;
+            } else if (fmtVal === 'taxii') {
+                placeholder = L.taxiiUrlPlaceholder;
+            }
+            urlInput.setAttribute('placeholder', placeholder);
         }
 
         var dist = el('FeedDistribution');

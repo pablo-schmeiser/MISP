@@ -7686,12 +7686,15 @@ components:
       example: "CIRCL OSINT Feed"
 
     FeedSourceFormat:
+      description: "Format of the feed source. `stix` is a STIX 1.x or 2.x document (URL or local path), `taxii` a TAXII 2.1 collection URL (network only); each is converted into one event."
       type: string
       enum:
         - "1"
         - "csv"
         - "freetext"
         - "misp"
+        - "stix"
+        - "taxii"
 
     FeedInputSource:
       description: "Specify whether the source (url field) is a directory (local) or a genuine url (network)."
@@ -10164,7 +10167,7 @@ components:
     cacheFeedsScopeParameter:
       name: cacheFeedsScope
       in: path
-      description: "Cache feeds strategy"
+      description: "Cache feeds strategy. `misp` also covers STIX and TAXII feeds."
       required: true
       schema:
         type: string
@@ -10172,6 +10175,7 @@ components:
           - "all"
           - "csv"
           - "freetext"
+          - "misp"
 
     attachTargetIdParameter:
       name: attachTargetId

@@ -10,6 +10,7 @@ App::uses('AttributeValidationTool', 'Tools');
 App::uses('DecompressTool', 'Tools');
 App::uses('FeedOverlap', 'Tools');
 App::uses('GatheringFeedTool', 'Tools');
+App::uses('AnalystGraphDocumentTool', 'Tools');
 
 class Feed extends AppModel
 {
@@ -90,8 +91,20 @@ class Feed extends AppModel
         ),
         'csv' => array(
             'name' => 'Simple CSV Parsed Feed'
+        ),
+        'stix' => array(
+            'name' => 'STIX Document'
+        ),
+        'taxii' => array(
+            'name' => 'TAXII 2.1 Collection'
         )
     );
+
+    // Formats read as MISP events, the others are lists of values
+    const EVENT_FORMATS = ['misp', 'stix', 'taxii'];
+
+    const TAXII_COLLECTION_URL =
+        '~^([^?#]+/collections/[^/?#]+)(?:/objects)?/?(?:\?([^#]*))?$~D';
 
     const DEFAULT_FEED_PULL_RULES = [
         'tags' => [
@@ -163,6 +176,15 @@ class Feed extends AppModel
     {
         if ($this->isGatheringFeed($this->data)) {
             return true; // The module and its parameters are validated by beforeValidate().
+        }
+        if (($this->data['Feed']['source_format'] ?? null) === 'taxii') {
+            if ($this->isFeedLocal($this->data)) {
+                return __('TAXII feeds can only be fetched from the network.');
+            }
+            $url = $this->data['Feed']['url'];
+            if (!preg_match(self::TAXII_COLLECTION_URL, $url)) {
+                return __('For TAXII feeds, please specify the URL of a collection, ending in /collections/[collection id]/.');
+            }
         }
         if ($this->isFeedLocal($this->data)) {
             $path = mb_ereg_replace("/\:\/\//", '', $this->data['Feed']['url']);
@@ -271,7 +293,10 @@ class Feed extends AppModel
             if ($event['Event']['timestamp'] < $manifest[$eventUuid]['timestamp']) {
                 $result['edit'][] = $eventUuid;
             } else {
-                $this->__cleanupFile($feed, '/' . $eventUuid . '.json');
+                $this->__cleanupFile(
+                    $feed,
+                    $this->isStixFeed($feed) ? '' : '/' . $eventUuid . '.json'
+                );
             }
             unset($manifest[$eventUuid]);
         }
@@ -333,6 +358,7 @@ class Feed extends AppModel
             "misp_feed_$feedId.cache.gz",
             "misp_feed_$feedId.cache", // old file name
             "misp_feed_$feedId.etag",
+            "misp_feed_{$feedId}_stix.cache.gz",
         ];
         foreach ($cacheFiles as $fileName) {
             FileAccessTool::deleteFileIfExists(self::CACHE_DIR . $fileName);
@@ -527,7 +553,7 @@ class Feed extends AppModel
                 try {
                     return FileAccessTool::readCompressedFile($feedCache);
                 } catch (Exception $e) {
-                    return $this->feedGetUriRemote($feed, $feed['Feed']['url'], $HttpSocket); // cache file is not readable, fetch without etag
+                    return $this->feedGetUriRemote($feed, $feed['Feed']['url'], $HttpSocket)->body; // cache file is not readable, fetch without etag
                 }
             } else {
                 throw $e;
@@ -545,6 +571,273 @@ class Feed extends AppModel
         }
 
         return $response->body;
+    }
+
+    /**
+     * The one event a STIX or TAXII feed is presented as.
+     *
+     * @param array $feed
+     * @param HttpSocket|null $HttpSocket Null can be for local feed
+     * @return array|null null when the source holds no objects
+     * @throws Exception
+     */
+    private function getStixEvent(array $feed, ?HttpSocket $HttpSocket = null)
+    {
+        $feedId = (int)($feed['Feed']['id'] ?? 0);
+        $feedCache = self::CACHE_DIR . "misp_feed_{$feedId}_stix.cache.gz";
+
+        $cached = null;
+        if ($feedId && file_exists($feedCache)) {
+            try {
+                $cached = JsonTool::decodeArray(
+                    FileAccessTool::readCompressedFile($feedCache)
+                );
+            } catch (Exception $e) {
+                // ignore
+            }
+        }
+        if (
+            $cached && !$this->isFeedLocal($feed) &&
+            time() - filemtime($feedCache) < 600
+        ) {
+            return $cached['event'];
+        }
+
+        $uuid = $this->stixFeedUuid($feed);
+        $document = $this->getStixDocument($feed, $uuid, $HttpSocket);
+        $hash = hash('sha256', (string)$document);
+        if ($cached && $cached['hash'] === $hash) {
+            touch($feedCache);
+            return $cached['event'];
+        }
+
+        $event = null;
+        if ($document !== null) {
+            $event = $this->convertStixDocument($feed, $document, $uuid);
+        }
+        if ($feedId) {
+            try {
+                FileAccessTool::writeCompressedFile(
+                    $feedCache,
+                    JsonTool::encode(['hash' => $hash, 'event' => $event])
+                );
+            } catch (Exception $e) {
+                $this->logException(
+                    "Could not save file `$feedCache` to cache.",
+                    $e,
+                    LOG_NOTICE
+                );
+            }
+        }
+        return $event;
+    }
+
+    private function stixFeedUuid(array $feed)
+    {
+        $source = $feed['Feed']['url'];
+        if ($this->isFeedLocal($feed)) {
+            // The same path on two instances is not the same source
+            $source = Configure::read('MISP.uuid') . ':' . $source;
+        }
+        return AnalystGraphDocumentTool::uuidV5($source);
+    }
+
+    /**
+     * @param array $feed
+     * @param string $uuid Replaces the bundle's, which may change per download
+     * @param HttpSocket|null $HttpSocket Null can be for local feed
+     * @return string|null STIX 1 XML or STIX 2 JSON, null without objects
+     * @throws Exception
+     */
+    private function getStixDocument(
+        array $feed,
+        $uuid,
+        ?HttpSocket $HttpSocket = null
+    ) {
+        $url = $feed['Feed']['url'];
+        if ($feed['Feed']['source_format'] === 'taxii') {
+            $bundle = (object)[
+                'type' => 'bundle',
+                'objects' => $this->getTaxiiObjects($feed, $HttpSocket),
+            ];
+        } else {
+            $document = $this->isFeedLocal($feed) ?
+                $this->feedGetUri($feed, $url) :
+                $this->getFreetextFeedRemote($feed, $HttpSocket);
+            $document = preg_replace('/^(\xEF\xBB\xBF)?\s*/', '', $document);
+            if (str_starts_with($document, '<')) {
+                return $document;
+            }
+            $bundle = $this->decodeStixJson($document, $url);
+            if (($bundle->type ?? null) !== 'bundle') {
+                throw new Exception(
+                    __('The document at %s is not a STIX bundle.', $url)
+                );
+            }
+        }
+        if (empty($bundle->objects)) {
+            return null;
+        }
+        $bundle->id = 'bundle--' . $uuid;
+        return JsonTool::encode($bundle);
+    }
+
+    /**
+     * Decoded to objects, not arrays: an empty {} has to survive re-encoding.
+     */
+    private function decodeStixJson($json, $url)
+    {
+        try {
+            $decoded = json_decode($json, false, 512, JSON_THROW_ON_ERROR);
+        } catch (JsonException $e) {
+            throw new Exception(
+                __('The content of %s is not valid JSON.', $url),
+                0,
+                $e
+            );
+        }
+        if (!is_object($decoded)) {
+            throw new Exception(
+                __('The content of %s is not a JSON object.', $url)
+            );
+        }
+        return $decoded;
+    }
+
+    /**
+     * Every object of a TAXII 2.1 collection, following its pages.
+     *
+     * @param array $feed
+     * @param HttpSocket $HttpSocket
+     * @return array
+     * @throws Exception
+     */
+    private function getTaxiiObjects(array $feed, HttpSocket $HttpSocket)
+    {
+        $url = $feed['Feed']['url'];
+        if (!preg_match(self::TAXII_COLLECTION_URL, $url, $match)) {
+            throw new Exception(
+                __('%s is not the URL of a TAXII collection.', $url)
+            );
+        }
+        $url = $match[1] . '/objects/';
+        $filters = array_filter(explode('&', $match[2] ?? ''), 'strlen');
+        // First, so that the feed's own headers can override it
+        $feed['Feed']['headers'] =
+            "Accept: application/taxii+json;version=2.1\n" .
+            ($feed['Feed']['headers'] ?? '');
+
+        $pages = [];
+        $visited = [];
+        $query = implode('&', $filters);
+        while (true) {
+            if (isset($visited[$query])) {
+                throw new Exception(
+                    __('The TAXII server repeated a page of %s.', $url)
+                );
+            }
+            $visited[$query] = true;
+            $response = $this->feedGetUriRemote(
+                $feed,
+                $query === '' ? $url : $url . '?' . $query,
+                $HttpSocket
+            );
+            $envelope = $this->decodeStixJson($response->body, $url);
+            $pages[] = (array)($envelope->objects ?? []);
+            if (empty($envelope->more)) {
+                return array_merge(...$pages);
+            }
+
+            $next = $envelope->next ?? null;
+            $lastAdded = $response->getHeader('X-TAXII-Date-Added-Last');
+            if (is_scalar($next) && (string)$next !== '') {
+                $query = implode(
+                    '&',
+                    array_merge($filters, ['next=' . rawurlencode($next)])
+                );
+            } elseif (is_string($lastAdded) && $lastAdded !== '') {
+                $filters = array_filter($filters, function ($filter) {
+                    return !str_starts_with($filter, 'added_after=');
+                });
+                $filters[] = 'added_after=' . rawurlencode($lastAdded);
+                $query = implode('&', $filters);
+            } else {
+                throw new Exception(__(
+                    'The TAXII server gave no way to request the rest of %s.',
+                    $url
+                ));
+            }
+        }
+    }
+
+    /**
+     * @param array $feed
+     * @param string $document
+     * @param string $uuid
+     * @return array
+     * @throws Exception
+     */
+    private function convertStixDocument(array $feed, $document, $uuid)
+    {
+        $orgcId = $feed['Feed']['orgc_id'] ?? null;
+        $orgc = $this->Orgc->find('first', [
+            'recursive' => -1,
+            'conditions' => [
+                'Orgc.id' => $orgcId ?: Configure::read('MISP.host_org_id'),
+            ],
+            'fields' => ['Orgc.name', 'Orgc.uuid'],
+        ]);
+        if (empty($orgc)) {
+            throw new Exception(
+                __('Please set the creator organisation of the feed.')
+            );
+        }
+        $isStix1 = $document[0] === '<';
+
+        $file = FileAccessTool::writeToTempFile($document);
+        try {
+            $result = ClassRegistry::init('Event')->convertStixToMisp(
+                $isStix1 ? '1' : '2',
+                $file,
+                0,
+                null,
+                false,
+                true, // galaxies as tags, a preview must not create clusters
+                0,
+                null,
+                $orgc['Orgc']['uuid'],
+                false
+            );
+        } finally {
+            FileAccessTool::deleteFileIfExists($file);
+        }
+        if (empty($result['success'])) {
+            throw new Exception(
+                $result['error'] ??
+                __('The STIX document could not be converted.')
+            );
+        }
+
+        $event = JsonTool::decodeArray($result['converted']);
+        $event = $event['Event'] ?? $event;
+        if ($isStix1 || $feed['Feed']['source_format'] === 'taxii') {
+            $event['uuid'] = $uuid;
+        }
+        if ($event['uuid'] === $uuid) {
+            $event['info'] = $feed['Feed']['name'] . ' feed';
+        }
+        $event['Orgc'] = [
+            'name' => $orgc['Orgc']['name'],
+            'uuid' => $orgc['Orgc']['uuid'],
+        ];
+        $event['published'] = !empty($feed['Feed']['publish']);
+        $event['timestamp'] = time();
+        return $event + [
+            'date' => date('Y-m-d'),
+            'analysis' => 2,
+            'threat_level_id' => 4,
+            'Tag' => [],
+        ];
     }
 
     /**
@@ -843,7 +1136,10 @@ class Feed extends AppModel
             }
             // Append also exact MISP feed or server event UUID
             // TODO: This can be optimised in future to do that in one pass
-            if ($sourceHasHit && ($scope === 'Server' || $source[$scope]['source_format'] === 'misp')) {
+            if ($sourceHasHit && (
+                $scope === 'Server' ||
+                in_array($source[$scope]['source_format'], self::EVENT_FORMATS, true)
+            )) {
                 if (
                     $scope === 'Server' &&
                     !$user['Role']['perm_site_admin'] && $user['org_id'] != Configure::read('MISP.host_org_id')
@@ -1519,7 +1815,7 @@ class Feed extends AppModel
         }
 
         $HttpSocket = ($this->isFeedLocal($feed) || $this->isGatheringFeed($feed)) ? null : $this->__setupHttpSocket();
-        if ($feed['Feed']['source_format'] === 'misp') {
+        if (in_array($feed['Feed']['source_format'], self::EVENT_FORMATS, true)) {
             $this->jobProgress($jobId, 'Fetching event manifest.');
             try {
                 $actions = $this->getNewEventUuids($feed, $HttpSocket);
@@ -1538,7 +1834,11 @@ class Feed extends AppModel
             $result = SharingGroup::captureRemote(null, function () use ($actions, $feed, $HttpSocket, $user, $jobId) {
                 return $this->downloadFromFeed($actions, $feed, $HttpSocket, $user, $jobId);
             });
-            $this->__cleanupFile($feed, '/manifest.json');
+            if (!$this->isStixFeed($feed)) {
+                $this->__cleanupFile($feed, '/manifest.json');
+            } elseif (!$result['add']['failures'] && !$result['edit']['failures']) {
+                $this->__cleanupFile($feed, '');
+            }
         } else {
             $this->jobProgress($jobId, 'Fetching data.');
             try {
@@ -1756,7 +2056,10 @@ class Feed extends AppModel
         $params = array(
             'conditions' => array('caching_enabled' => 1),
             'recursive' => -1,
-            'fields' => array('source_format', 'input_source', 'url', 'id', 'settings', 'headers')
+            'fields' => array(
+                'source_format', 'input_source', 'url', 'id', 'settings',
+                'headers', 'name', 'orgc_id', 'publish'
+            )
         );
         $redis = $this->setupRedisWithException();
         if ($scope !== 'all') {
@@ -1766,7 +2069,7 @@ class Feed extends AppModel
                 $params['conditions']['source_format'] = array('csv', 'freetext');
             } elseif ($scope == 'misp') {
                 $redis->del($redis->keys('misp:feed_cache:event_uuid_lookup:*'));
-                $params['conditions']['source_format'] = 'misp';
+                $params['conditions']['source_format'] = self::EVENT_FORMATS;
             } else {
                 throw new InvalidArgumentException("Invalid value for scope, it must be integer or 'freetext', 'csv', 'misp' or 'all' string.");
             }
@@ -1830,9 +2133,12 @@ class Feed extends AppModel
     private function __cacheFeed($feed, $redis, $jobId = false)
     {
         $HttpSocket = ($this->isFeedLocal($feed) || $this->isGatheringFeed($feed)) ? null : $this->__setupHttpSocket();
-        if ($feed['Feed']['source_format'] === 'misp') {
+        if (in_array($feed['Feed']['source_format'], self::EVENT_FORMATS, true)) {
             $result = true;
-            if (!$this->__cacheMISPFeedCache($feed, $redis, $HttpSocket, $jobId)) {
+            if (
+                $this->isStixFeed($feed) ||
+                !$this->__cacheMISPFeedCache($feed, $redis, $HttpSocket, $jobId)
+            ) {
                 $result = $this->__cacheMISPFeedTraditional($feed, $redis, $HttpSocket, $jobId);
             }
         } else {
@@ -1917,9 +2223,13 @@ class Feed extends AppModel
                 continue;
             }
 
-            if (!empty($event['Event']['Attribute'])) {
-                $commands = function () use ($event, $feedId) {
-                    foreach ($event['Event']['Attribute'] as $attribute) {
+            $commands = function () use ($event, $feedId) {
+                $containers = array_merge(
+                    [$event['Event']],
+                    $event['Event']['Object'] ?? []
+                );
+                foreach ($containers as $container) {
+                    foreach ($container['Attribute'] ?? [] as $attribute) {
                         if (!in_array($attribute['type'], MispAttribute::NON_CORRELATING_TYPES, true)) {
                             if (in_array($attribute['type'], $this->Attribute->getCompositeTypes(), true)) {
                                 $value = explode('|', $attribute['value']);
@@ -1938,9 +2248,9 @@ class Feed extends AppModel
                             }
                         }
                     }
-                };
-                RedisTool::pipelineInBatches($redis, $commands());
-            }
+                }
+            };
+            RedisTool::pipelineInBatches($redis, $commands());
 
             $k++;
             if ($k % 10 == 0) {
@@ -2447,7 +2757,7 @@ class Feed extends AppModel
                     if (!isset($feedHits[$feed['Feed']['id']])) {
                         continue;
                     }
-                    if ($feed['Feed']['source_format'] === 'misp') {
+                    if (in_array($feed['Feed']['source_format'], self::EVENT_FORMATS, true)) {
                         $feed['Feed']['uuid'] = isset($feedUuids[$feed['Feed']['id']])
                             ? array_keys($feedUuids[$feed['Feed']['id']])
                             : array();
@@ -2547,6 +2857,25 @@ class Feed extends AppModel
     {
         if (!Validation::uuid($eventUuid)) {
             throw new InvalidArgumentException("Given event UUID '$eventUuid' is invalid.");
+        }
+
+        if ($this->isStixFeed($feed)) {
+            $event = $this->getStixEvent($feed, $HttpSocket);
+            if ($event === null || $event['uuid'] !== $eventUuid) {
+                throw new NotFoundException(
+                    __('Event %s is not in the feed.', $eventUuid)
+                );
+            }
+            if ($this->isLocalEventProtected($eventUuid)) {
+                $error_message = __(
+                    'Event %s is protected and STIX content has no signature.',
+                    $eventUuid
+                );
+                if (!$permissive) {
+                    throw new Exception($error_message);
+                }
+            }
+            return ['Event' => $event];
         }
 
         $path = $feed['Feed']['url'] . '/' . $eventUuid . '.json';
@@ -2773,8 +3102,30 @@ class Feed extends AppModel
         return ($feed['Feed']['input_source'] ?? null) === 'misp-modules';
     }
 
+    private function isStixFeed($feed)
+    {
+        $format = $feed['Feed']['source_format'] ?? null;
+        return $format === 'stix' || $format === 'taxii';
+    }
+
     private function sourceManifest(array $feed, ?HttpSocket $HttpSocket = null)
     {
+        if ($this->isStixFeed($feed)) {
+            $event = $this->getStixEvent($feed, $HttpSocket);
+            if ($event === null) {
+                return [];
+            }
+            $fields = [
+                'info', 'date', 'analysis', 'threat_level_id', 'timestamp',
+                'Orgc', 'Tag',
+            ];
+            return [
+                $event['uuid'] => array_intersect_key(
+                    $event,
+                    array_flip($fields)
+                ),
+            ];
+        }
         if ($this->isGatheringFeed($feed)) {
             return JsonTool::decodeArray(FileAccessTool::readFromFile($this->gatheringWorkspace($feed)->feedDirectory . DS . 'manifest.json'));
         }

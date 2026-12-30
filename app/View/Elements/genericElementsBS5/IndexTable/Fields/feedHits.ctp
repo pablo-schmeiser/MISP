@@ -56,7 +56,7 @@ $titleOf = function (array $lines) {
         <?php
             $inner = ob_get_clean();
         ?>
-        <?php if ($canPreview && ($feed['source_format'] ?? '') === 'misp'): ?>
+        <?php if ($canPreview && in_array($feed['source_format'] ?? '', ['misp', 'stix', 'taxii'], true)): ?>
             <form action="<?= $baseurl ?>/feeds/previewIndex/<?= h($feed['id']) ?>"
                   method="post" class="d-inline-flex m-0<?= $extraClass ?>">
                 <input type="hidden"

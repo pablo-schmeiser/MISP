@@ -17,6 +17,8 @@ $formatLabels = [
     'misp' => 'MISP',
     'freetext' => __('Freetext'),
     'csv' => 'CSV',
+    'stix' => 'STIX',
+    'taxii' => 'TAXII',
 ];
 
 $sourceLabels = [

@@ -16,7 +16,7 @@ if (isset($object['Feed'])) {
             $popover .= '<span class="bold black">' . $k . '</span>: <span class="blue">' . $v . '</span><br>';
         }
         if ($isSiteAdmin || $hostOrgUser) {
-            if ($feed['source_format'] === 'misp') {
+            if (in_array($feed['source_format'], ['misp', 'stix', 'taxii'], true)) {
                 $liContents = sprintf(
                     '<form action="%s/feeds/previewIndex/%s" method="post" style="margin:0;line-height:auto;">%s%s</form>',
                     $baseurl,
