@@ -416,6 +416,8 @@ jobs:
           sudo chmod -R g+ws `pwd`/app/tmp/logs
 
           . ./venv/bin/activate
+          # The contract diff tests read these commits, which a shallow checkout lacks
+          git fetch --depth 2 origin 50106c9a01605539c25e22ae0220ad87088a6f7f 66ecb5acb293f60f78d7ee5d867d03e060fc5955
           python -m pytest -v -rs tests/test_misp_framing.py tests/test_misp2stix2_wrapper.py tests/test_stix2misp_wrapper.py tests/test_stix1_import_wrapper.py tests/test_api_contract.py
           python tools/api_contract/contract_tool.py validate --check-manifest --format github
           python tools/api_contract/contract_tool.py verify-pymisp --pymisp-path PyMISP --require-pymisp --format github

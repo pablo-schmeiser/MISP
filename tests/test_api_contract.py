@@ -95,6 +95,42 @@ class ApiContractTest(unittest.TestCase):
         self.assertEqual(ep["enforced_methods"], [])
         self.assertEqual(ep["conditional_enforced_methods"], ["POST"])
 
+    def test_disjunctive_parenthesised_and_silent_guards(self) -> None:
+        for key, methods in (
+            ("/attributes/enrich", ["POST"]),
+            ("/objects/editField", ["POST", "PUT"]),
+            ("/servers/updateSubmodule", ["POST"]),
+        ):
+            self.assertEqual(self.contract["endpoints"][key]["enforced_methods"], methods, key)
+
+    def test_rest_refusal_after_the_write_branch(self) -> None:
+        for key, methods in (
+            ("/analyst_data/delete", ["DELETE", "POST"]),
+            ("/auth_keys/revoke", ["POST", "PUT"]),
+            ("/event_templates/update", ["POST", "PUT"]),
+            ("/galaxy_clusters/delete", ["POST"]),
+            ("/galaxy_elements/delete", ["POST"]),
+            ("/taxii_servers/delete", ["DELETE", "POST"]),
+        ):
+            ep = self.contract["endpoints"][key]
+            self.assertEqual(ep["enforced_methods"], [], key)
+            self.assertEqual(ep["rest_enforced_methods"], methods, key)
+            self.assertFalse(ep["ajax_only"], key)
+        for key in ("/sightings/add", "/galaxy_clusters/restore"):
+            self.assertEqual(self.contract["endpoints"][key]["rest_enforced_methods"], [], key)
+
+    def test_framework_methods_are_not_inherited_actions(self) -> None:
+        self.assertEqual(sorted(self.contract["inherited_actions"]), ["queryACL", "restSearch"])
+
+    def test_guard_after_theme_get_is_conditional(self) -> None:
+        for key in ("/attributes/getMassEditForm", "/object_templates/update"):
+            ep = self.contract["endpoints"][key]
+            self.assertEqual(ep["enforced_methods"], [], key)
+            self.assertEqual(ep["conditional_enforced_methods"], ["POST"], key)
+
+    def test_crud_delete_refuses_get_over_rest(self) -> None:
+        self.assertEqual(self.contract["endpoints"]["/tags/delete"]["rest_enforced_methods"], ["DELETE", "POST"])
+
     def test_describe_only_methods_early_and_inverted(self) -> None:
         for key in ("/attributes/add", "/servers/add", "/communities/requestAccess"):
             ep = self.contract["endpoints"][key]

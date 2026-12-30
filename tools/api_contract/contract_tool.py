@@ -41,6 +41,9 @@ COMPONENT_METHOD_RULES: Dict[Tuple[str, str], Tuple[Set[str], Set[str]]] = {
     ("CRUD", "index"): (set(), {"GET", "POST"}),
     ("CRUD", "view"): (set(), {"GET"}),
 }
+COMPONENT_REST_RULES: Dict[Tuple[str, str], Set[str]] = {
+    ("CRUD", "delete"): {"POST", "DELETE"},
+}
 
 _PHP_STRIP_RE = re.compile(r"'(?:[^'\\]+|\\.)*'|\"(?:[^\"\\]+|\\.)*\"|/\*.*?\*/|//[^\n]*|#[^\n]*", re.DOTALL)
 _PHP_ARRAY_TOK_RE = re.compile(r"array\s*\(|=>|[()\[\],]|'(?:[^'\\]+|\\.)*'|\"(?:[^\"\\]+|\\.)*\"|[^\s,\)\]\(=>]+")
@@ -48,7 +51,7 @@ _METHOD_HDR_RE = re.compile(r"\b(public|protected|private)\s+(?:static\s+)?funct
 _IF_RE = re.compile(r"if\s*\(")
 _ELSEIF_RE = re.compile(r"(?:elseif|else\s+if)\s*\(")
 _ELSE_RE = re.compile(r"else\b")
-_ELSE_HTTP_HINT_RE = re.compile(r"\b(method|post|put|delete|get|http|verb|rest)\b", re.IGNORECASE)
+_EXITS_RE = re.compile(r"\b(?:return|throw)\b[^;]*;\s*$")
 _MNA_THROW_RE = re.compile(r"^throw\s+new\s+MethodNotAllowedException\s*\(([^;]*)\)\s*;\s*$", re.DOTALL)
 _IS_REST_RE = re.compile(r"\$this->(?:_isRest|IndexFilter->isRest)\s*\(")
 _DESCRIBE_RE = re.compile(r"\$this->RestResponse->describe\s*\(")
@@ -412,10 +415,22 @@ def _find_top_level_if_chains(block_inner: str) -> List[Tuple[str, str, Optional
     return chains
 
 
-def _parse_request_is_cond(cond: str, negated: bool) -> Tuple[Set[str], bool]:
-    """Parse purely negated (`&&`) or purely positive (`||`) `$this->request->is(...)` conditions."""
+def _strip_outer_parens(cond: str) -> str:
     s = cond.strip()
+    while s.startswith("(") and _find_matching_delim(s, 0, "(", ")") == len(s) - 1:
+        s = s[1:-1].strip()
+    return s
+
+
+def _parse_request_is_cond(cond: str, negated: bool) -> Tuple[Set[str], bool]:
+    """Parse purely negated (`&&`) or purely positive (`||`) `$this->request->is(...)` conditions.
+
+    A negated term of an `||` condition is enough to refuse the request, so it counts on its own.
+    """
+    s = _strip_outer_parens(cond)
     if negated:
+        if len(terms := _split_top_level(s, "|")) > 1:
+            return next((res for t in terms if (res := _parse_request_is_cond(t, True))[0]), (set(), False))
         if "||" in s or " or " in s.lower():
             return set(), False
         parts = re.split(r"&&|\band\b", s, flags=re.IGNORECASE)
@@ -464,11 +479,28 @@ def _strip_nested_braces(inner: str) -> str:
     return "".join(out)
 
 
+def _refuses_rest(chains: Sequence[Tuple[str, str, Optional[str]]]) -> bool:
+    """Whether one of the if-chains throws MethodNotAllowedException at every (non-AJAX) REST call."""
+    for cond, then_body, else_body in chains:
+        terms = _split_top_level(_strip_outer_parens(cond), "|")
+        if any(_IS_REST_RE.match(t) or t == "!$this->request->is('ajax')" for t in terms):
+            if _direct_mna_msg(then_body) is not None:
+                return True
+            if _EXITS_RE.search(_strip_nested_braces(then_body[1:-1])):
+                return False
+        if (
+            else_body is not None and _direct_mna_msg(else_body) is not None
+            and all(re.fullmatch(r"!\s*\$this->_isRest\(\)|\$this->request->is\('ajax'\)", t) for t in terms)
+        ):
+            return True
+    return False
+
+
 def _analyze_method_body(
     body: str,
     all_methods: Dict[str, PhpMethod],
     visited: Optional[Set[str]] = None,
-    in_theme_branch: bool = False,
+    in_conditional_branch: bool = False,
 ) -> Dict[str, Any]:
     if visited is None:
         visited = set()
@@ -482,14 +514,17 @@ def _analyze_method_body(
     }
     inner = body[1:-1] if body.startswith("{") and body.endswith("}") else body
     saw_write_branch = False
+    handled: Set[str] = set()
+    theme_served: Set[str] = set()
 
     def _merge(sub: Dict[str, Any]) -> None:
         for k in ("enforced_methods", "rest_enforced_methods", "conditional_enforced_methods", "accepted_methods", "describe_only_methods"):
             res[k] |= sub[k]
         res["ajax_only"] = res["ajax_only"] or sub["ajax_only"]
 
-    for cond, then_body, else_body in _find_top_level_if_chains(inner):
-        is_theme = in_theme_branch or ("$this->theme" in cond)
+    chains = _find_top_level_if_chains(inner)
+    for idx, (cond, then_body, else_body) in enumerate(chains):
+        is_theme = in_conditional_branch or ("$this->theme" in cond)
         pos_verbs, _ = _parse_request_is_cond(cond, negated=False)
         if pos_verbs & {"POST", "PUT", "DELETE", "PATCH"}:
             saw_write_branch = True
@@ -505,40 +540,55 @@ def _analyze_method_body(
         if neg_verbs or neg_ajax:
             if _direct_mna_msg(then_body) is not None:
                 if neg_ajax:
-                    res["ajax_only"] = True
-                elif is_theme:
+                    res["ajax_only"] = res["ajax_only"] or not handled
+                elif is_theme or theme_served - neg_verbs:
                     res["conditional_enforced_methods"] |= neg_verbs
                 else:
                     res["enforced_methods"] |= neg_verbs
                     res["accepted_methods"] |= neg_verbs
             else:
-                for sub_cond, sub_then, _ in _find_top_level_if_chains(then_body[1:-1] if then_body.startswith("{") else then_body):
-                    if _IS_REST_RE.search(sub_cond) and _direct_mna_msg(sub_then) is not None and neg_verbs:
-                        res["rest_enforced_methods"] |= neg_verbs
-                        res["accepted_methods"] |= neg_verbs
+                sub_chains = _find_top_level_if_chains(then_body[1:-1])
+                if neg_verbs and _refuses_rest(sub_chains):
+                    res["rest_enforced_methods"] |= neg_verbs
+                    res["accepted_methods"] |= neg_verbs
+                for sub_cond, sub_then, _ in sub_chains:
                     if _IS_REST_RE.search(sub_cond) and _DESCRIBE_RE.search(sub_then):
                         res["describe_only_methods"].add("GET")
 
         if pos_verbs and else_body is not None:
-            msg = _direct_mna_msg(else_body)
-            if msg is not None and (_ELSE_HTTP_HINT_RE.search(msg) or "not allowed" in msg.lower()):
+            if _direct_mna_msg(else_body) is not None:
                 target_bucket = "conditional_enforced_methods" if is_theme else "enforced_methods"
                 res[target_bucket] |= pos_verbs
                 if not is_theme:
                     res["accepted_methods"] |= pos_verbs
+            elif _refuses_rest(_find_top_level_if_chains(else_body[1:-1])):
+                res["rest_enforced_methods"] |= pos_verbs
             if _DESCRIBE_RE.search(else_body) and re.search(r"_(?:isRest|IndexFilter->isRest)|RestResponse->describe", else_body):
                 res["describe_only_methods"].add("GET")
 
-        for child in (then_body, else_body):
+        if pos_verbs and _EXITS_RE.search(_strip_nested_braces(then_body[1:-1])):
+            handled |= pos_verbs
+            if _refuses_rest(chains[idx + 1:]):
+                res["rest_enforced_methods"] |= pos_verbs
+
+        if "$this->theme" in cond and _EXITS_RE.search(_strip_nested_braces(then_body[1:-1])):
+            served = " ".join(re.findall(r"(?<!!)\$this->request->is\s*\(([^)]+)\)", cond))
+            theme_served |= _extract_verbs_from_arg(served)[0]
+
+        ui_only = re.fullmatch(r"!\s*\$this->_isRest\s*\(\s*\)", cond.strip()) is not None
+        for child, conditional in ((then_body, is_theme or ui_only), (else_body, is_theme)):
             if child:
-                _merge(_analyze_method_body(child, all_methods, visited=visited, in_theme_branch=is_theme))
+                sub = _analyze_method_body(child, all_methods, visited=visited, in_conditional_branch=conditional)
+                if pos_verbs and child is else_body:
+                    sub["ajax_only"] = False
+                _merge(sub)
 
     top_only = _strip_nested_braces(inner)
     for m in re.finditer(r"\$this->(?:[Cc]ontroller->)?request->allowMethod\s*\(([^)]+)\)", top_only):
         verbs, _ = _extract_verbs_from_arg(m.group(1))
         if verbs:
-            res["conditional_enforced_methods" if in_theme_branch else "enforced_methods"] |= verbs
-            if not in_theme_branch:
+            res["conditional_enforced_methods" if in_conditional_branch else "enforced_methods"] |= verbs
+            if not in_conditional_branch:
                 res["accepted_methods"] |= verbs
 
     for m in re.finditer(r"\$this->(CRUD|AdminCrud|Block[Ll]ist)->([A-Za-z0-9_]+)\s*\(", top_only):
@@ -546,6 +596,7 @@ def _analyze_method_body(
         if rule := COMPONENT_METHOD_RULES.get((comp, m.group(2))):
             res["enforced_methods"] |= rule[0]
             res["accepted_methods"] |= rule[1]
+            res["rest_enforced_methods"] |= COMPONENT_REST_RULES.get((comp, m.group(2)), set())
 
     for m in re.finditer(r"\$this->(?:[Cc]ontroller->)?request->is\s*\(([^)]+)\)", inner):
         res["accepted_methods"] |= _extract_verbs_from_arg(m.group(1))[0]
@@ -554,7 +605,7 @@ def _analyze_method_body(
         hname = m.group(1)
         if hname in all_methods and hname not in visited and (all_methods[hname].visibility != "public" or hname.startswith("_")):
             visited.add(hname)
-            _merge(_analyze_method_body(all_methods[hname].body, all_methods, visited=visited, in_theme_branch=in_theme_branch))
+            _merge(_analyze_method_body(all_methods[hname].body, all_methods, visited=visited, in_conditional_branch=in_conditional_branch))
 
     res["accepted_methods"] -= res["describe_only_methods"]
     return res

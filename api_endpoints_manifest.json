@@ -250,7 +250,10 @@
           "required": true
         }
       ],
-      "rest_enforced_methods": [],
+      "rest_enforced_methods": [
+        "DELETE",
+        "POST"
+      ],
       "rest_response": null,
       "routes": [
         "/admin/organisations/delete",
@@ -623,7 +626,10 @@
           "required": false
         }
       ],
-      "rest_enforced_methods": [],
+      "rest_enforced_methods": [
+        "DELETE",
+        "POST"
+      ],
       "rest_response": null,
       "routes": [
         "/admin/roles/delete",
@@ -803,7 +809,10 @@
           "required": true
         }
       ],
-      "rest_enforced_methods": [],
+      "rest_enforced_methods": [
+        "DELETE",
+        "POST"
+      ],
       "rest_response": null,
       "routes": [
         "/admin/userLoginProfiles/delete",
@@ -1325,7 +1334,10 @@
           "required": false
         }
       ],
-      "rest_enforced_methods": [],
+      "rest_enforced_methods": [
+        "DELETE",
+        "POST"
+      ],
       "rest_response": null,
       "routes": [
         "/analystData/delete",
@@ -2781,7 +2793,9 @@
       "conditional_enforced_methods": [],
       "controller": "AttributesController",
       "describe_only_methods": [],
-      "enforced_methods": [],
+      "enforced_methods": [
+        "POST"
+      ],
       "openapi": [
         {
           "methods": [
@@ -3010,7 +3024,9 @@
       ],
       "action": "getMassEditForm",
       "ajax_only": false,
-      "conditional_enforced_methods": [],
+      "conditional_enforced_methods": [
+        "POST"
+      ],
       "controller": "AttributesController",
       "describe_only_methods": [],
       "enforced_methods": [],
@@ -3105,7 +3121,9 @@
       "conditional_enforced_methods": [],
       "controller": "AttributesController",
       "describe_only_methods": [],
-      "enforced_methods": [],
+      "enforced_methods": [
+        "POST"
+      ],
       "openapi": [],
       "parameters": [],
       "rest_enforced_methods": [],
@@ -3398,7 +3416,9 @@
       "conditional_enforced_methods": [],
       "controller": "AttributesController",
       "describe_only_methods": [],
-      "enforced_methods": [],
+      "enforced_methods": [
+        "POST"
+      ],
       "openapi": [],
       "parameters": [
         {
@@ -3722,7 +3742,10 @@
           "required": true
         }
       ],
-      "rest_enforced_methods": [],
+      "rest_enforced_methods": [
+        "DELETE",
+        "POST"
+      ],
       "rest_response": null,
       "routes": [
         "/authKeys/delete",
@@ -3897,7 +3920,7 @@
         ]
       },
       "action": "revoke",
-      "ajax_only": true,
+      "ajax_only": false,
       "conditional_enforced_methods": [],
       "controller": "AuthKeysController",
       "describe_only_methods": [],
@@ -3910,7 +3933,10 @@
           "required": true
         }
       ],
-      "rest_enforced_methods": [],
+      "rest_enforced_methods": [
+        "POST",
+        "PUT"
+      ],
       "rest_response": null,
       "routes": [
         "/authKeys/revoke",
@@ -4053,7 +4079,10 @@
           "required": true
         }
       ],
-      "rest_enforced_methods": [],
+      "rest_enforced_methods": [
+        "DELETE",
+        "POST"
+      ],
       "rest_response": null,
       "routes": [
         "/bookmarks/delete"
@@ -4206,7 +4235,10 @@
           "required": true
         }
       ],
-      "rest_enforced_methods": [],
+      "rest_enforced_methods": [
+        "DELETE",
+        "POST"
+      ],
       "rest_response": null,
       "routes": [
         "/cerebrates/delete"
@@ -4557,7 +4589,10 @@
           "required": true
         }
       ],
-      "rest_enforced_methods": [],
+      "rest_enforced_methods": [
+        "DELETE",
+        "POST"
+      ],
       "rest_response": null,
       "routes": [
         "/collectionElements/delete",
@@ -4714,7 +4749,10 @@
           "required": true
         }
       ],
-      "rest_enforced_methods": [],
+      "rest_enforced_methods": [
+        "DELETE",
+        "POST"
+      ],
       "rest_response": null,
       "routes": [
         "/collections/delete"
@@ -5119,7 +5157,10 @@
           "required": true
         }
       ],
-      "rest_enforced_methods": [],
+      "rest_enforced_methods": [
+        "DELETE",
+        "POST"
+      ],
       "rest_response": null,
       "routes": [
         "/correlationExclusions/delete",
@@ -5282,7 +5323,10 @@
           "required": true
         }
       ],
-      "rest_enforced_methods": [],
+      "rest_enforced_methods": [
+        "DELETE",
+        "POST"
+      ],
       "rest_response": null,
       "routes": [
         "/correlationRules/delete",
@@ -5606,7 +5650,10 @@
           "required": true
         }
       ],
-      "rest_enforced_methods": [],
+      "rest_enforced_methods": [
+        "DELETE",
+        "POST"
+      ],
       "rest_response": null,
       "routes": [
         "/cryptographicKeys/delete",
@@ -5683,7 +5730,10 @@
           "required": true
         }
       ],
-      "rest_enforced_methods": [],
+      "rest_enforced_methods": [
+        "DELETE",
+        "POST"
+      ],
       "rest_response": null,
       "routes": [
         "/dashboards/deleteTemplate"
@@ -7066,7 +7116,10 @@
           "required": true
         }
       ],
-      "rest_enforced_methods": [],
+      "rest_enforced_methods": [
+        "DELETE",
+        "POST"
+      ],
       "rest_response": null,
       "routes": [
         "/eventGraph/delete",
@@ -7176,7 +7229,10 @@
           "required": true
         }
       ],
-      "rest_enforced_methods": [],
+      "rest_enforced_methods": [
+        "DELETE",
+        "POST"
+      ],
       "rest_response": null,
       "routes": [
         "/eventReportTemplateVariables/delete",
@@ -7450,7 +7506,7 @@
         "perm_add"
       ],
       "action": "delete",
-      "ajax_only": true,
+      "ajax_only": false,
       "conditional_enforced_methods": [],
       "controller": "EventReportsController",
       "describe_only_methods": [],
@@ -7487,7 +7543,9 @@
           "required": false
         }
       ],
-      "rest_enforced_methods": [],
+      "rest_enforced_methods": [
+        "POST"
+      ],
       "rest_response": null,
       "routes": [
         "/eventReports/delete",
@@ -7924,7 +7982,7 @@
         "perm_add"
       ],
       "action": "restore",
-      "ajax_only": true,
+      "ajax_only": false,
       "conditional_enforced_methods": [],
       "controller": "EventReportsController",
       "describe_only_methods": [],
@@ -7947,7 +8005,9 @@
           "required": true
         }
       ],
-      "rest_enforced_methods": [],
+      "rest_enforced_methods": [
+        "POST"
+      ],
       "rest_response": null,
       "routes": [
         "/eventReports/restore",
@@ -8166,7 +8226,10 @@
           "required": true
         }
       ],
-      "rest_enforced_methods": [],
+      "rest_enforced_methods": [
+        "DELETE",
+        "POST"
+      ],
       "rest_response": null,
       "routes": [
         "/eventTemplates/delete",
@@ -8446,7 +8509,10 @@
       "enforced_methods": [],
       "openapi": [],
       "parameters": [],
-      "rest_enforced_methods": [],
+      "rest_enforced_methods": [
+        "POST",
+        "PUT"
+      ],
       "rest_response": null,
       "routes": [
         "/eventTemplates/update",
@@ -11653,7 +11719,10 @@
           "required": true
         }
       ],
-      "rest_enforced_methods": [],
+      "rest_enforced_methods": [
+        "DELETE",
+        "POST"
+      ],
       "rest_response": null,
       "routes": [
         "/feeds/delete"
@@ -12497,7 +12566,10 @@
           "required": true
         }
       ],
-      "rest_enforced_methods": [],
+      "rest_enforced_methods": [
+        "DELETE",
+        "POST"
+      ],
       "rest_response": null,
       "routes": [
         "/galaxies/delete"
@@ -13374,7 +13446,10 @@
           "required": true
         }
       ],
-      "rest_enforced_methods": [],
+      "rest_enforced_methods": [
+        "DELETE",
+        "POST"
+      ],
       "rest_response": null,
       "routes": [
         "/galaxyClusterRelations/delete",
@@ -13578,7 +13653,9 @@
           "required": false
         }
       ],
-      "rest_enforced_methods": [],
+      "rest_enforced_methods": [
+        "POST"
+      ],
       "rest_response": null,
       "routes": [
         "/galaxyClusters/delete",
@@ -14120,7 +14197,7 @@
         "perm_galaxy_editor"
       ],
       "action": "delete",
-      "ajax_only": true,
+      "ajax_only": false,
       "conditional_enforced_methods": [],
       "controller": "GalaxyElementsController",
       "describe_only_methods": [],
@@ -14133,7 +14210,9 @@
           "required": true
         }
       ],
-      "rest_enforced_methods": [],
+      "rest_enforced_methods": [
+        "POST"
+      ],
       "rest_response": null,
       "routes": [
         "/galaxyElements/delete",
@@ -14636,7 +14715,10 @@
           "required": true
         }
       ],
-      "rest_enforced_methods": [],
+      "rest_enforced_methods": [
+        "DELETE",
+        "POST"
+      ],
       "rest_response": null,
       "routes": [
         "/news/delete"
@@ -14735,7 +14817,10 @@
           "required": true
         }
       ],
-      "rest_enforced_methods": [],
+      "rest_enforced_methods": [
+        "DELETE",
+        "POST"
+      ],
       "rest_response": null,
       "routes": [
         "/noticelists/delete"
@@ -15086,7 +15171,7 @@
         "perm_add"
       ],
       "action": "delete",
-      "ajax_only": true,
+      "ajax_only": false,
       "conditional_enforced_methods": [],
       "controller": "ObjectReferencesController",
       "describe_only_methods": [],
@@ -15104,7 +15189,11 @@
           "required": false
         }
       ],
-      "rest_enforced_methods": [],
+      "rest_enforced_methods": [
+        "DELETE",
+        "POST",
+        "PUT"
+      ],
       "rest_response": null,
       "routes": [
         "/objectReferences/delete",
@@ -15207,7 +15296,10 @@
           "required": true
         }
       ],
-      "rest_enforced_methods": [],
+      "rest_enforced_methods": [
+        "DELETE",
+        "POST"
+      ],
       "rest_response": null,
       "routes": [
         "/objectRelationships/delete",
@@ -15459,7 +15551,10 @@
           "required": true
         }
       ],
-      "rest_enforced_methods": [],
+      "rest_enforced_methods": [
+        "DELETE",
+        "POST"
+      ],
       "rest_response": null,
       "routes": [
         "/objectTemplates/delete",
@@ -15696,12 +15791,12 @@
       "acl": [],
       "action": "update",
       "ajax_only": false,
-      "conditional_enforced_methods": [],
-      "controller": "ObjectTemplatesController",
-      "describe_only_methods": [],
-      "enforced_methods": [
+      "conditional_enforced_methods": [
         "POST"
       ],
+      "controller": "ObjectTemplatesController",
+      "describe_only_methods": [],
+      "enforced_methods": [],
       "openapi": [],
       "parameters": [
         {
@@ -15955,7 +16050,10 @@
       "conditional_enforced_methods": [],
       "controller": "ObjectsController",
       "describe_only_methods": [],
-      "enforced_methods": [],
+      "enforced_methods": [
+        "POST",
+        "PUT"
+      ],
       "openapi": [],
       "parameters": [
         {
@@ -16763,7 +16861,10 @@
           "required": true
         }
       ],
-      "rest_enforced_methods": [],
+      "rest_enforced_methods": [
+        "DELETE",
+        "POST"
+      ],
       "rest_response": null,
       "routes": [
         "/restClientHistory/delete",
@@ -17047,7 +17148,9 @@
       "conditional_enforced_methods": [],
       "controller": "ServersController",
       "describe_only_methods": [],
-      "enforced_methods": [],
+      "enforced_methods": [
+        "POST"
+      ],
       "openapi": [],
       "parameters": [
         {
@@ -18759,7 +18862,9 @@
       "conditional_enforced_methods": [],
       "controller": "ServersController",
       "describe_only_methods": [],
-      "enforced_methods": [],
+      "enforced_methods": [
+        "POST"
+      ],
       "openapi": [],
       "parameters": [],
       "rest_enforced_methods": [],
@@ -18858,7 +18963,9 @@
       "conditional_enforced_methods": [],
       "controller": "ShadowAttributesController",
       "describe_only_methods": [],
-      "enforced_methods": [],
+      "enforced_methods": [
+        "POST"
+      ],
       "openapi": [],
       "parameters": [
         {
@@ -18966,7 +19073,7 @@
         "perm_add"
       ],
       "action": "discard",
-      "ajax_only": true,
+      "ajax_only": false,
       "conditional_enforced_methods": [],
       "controller": "ShadowAttributesController",
       "describe_only_methods": [],
@@ -18979,7 +19086,9 @@
           "required": false
         }
       ],
-      "rest_enforced_methods": [],
+      "rest_enforced_methods": [
+        "POST"
+      ],
       "rest_response": null,
       "routes": [
         "/shadowAttributes/discard",
@@ -18998,7 +19107,9 @@
       "conditional_enforced_methods": [],
       "controller": "ShadowAttributesController",
       "describe_only_methods": [],
-      "enforced_methods": [],
+      "enforced_methods": [
+        "POST"
+      ],
       "openapi": [],
       "parameters": [
         {
@@ -19239,7 +19350,10 @@
           "required": true
         }
       ],
-      "rest_enforced_methods": [],
+      "rest_enforced_methods": [
+        "DELETE",
+        "POST"
+      ],
       "rest_response": null,
       "routes": [
         "/sharingGroupBlueprints/delete",
@@ -20179,7 +20293,10 @@
           "required": true
         }
       ],
-      "rest_enforced_methods": [],
+      "rest_enforced_methods": [
+        "DELETE",
+        "POST"
+      ],
       "rest_response": null,
       "routes": [
         "/sightingdb/delete"
@@ -20318,7 +20435,7 @@
         "perm_sighting"
       ],
       "action": "add",
-      "ajax_only": true,
+      "ajax_only": false,
       "conditional_enforced_methods": [],
       "controller": "SightingsController",
       "describe_only_methods": [
@@ -20820,7 +20937,10 @@
           "required": true
         }
       ],
-      "rest_enforced_methods": [],
+      "rest_enforced_methods": [
+        "DELETE",
+        "POST"
+      ],
       "rest_response": null,
       "routes": [
         "/tagCollections/delete",
@@ -21180,7 +21300,10 @@
           "required": true
         }
       ],
-      "rest_enforced_methods": [],
+      "rest_enforced_methods": [
+        "DELETE",
+        "POST"
+      ],
       "rest_response": null,
       "routes": [
         "/tags/delete"
@@ -21736,7 +21859,10 @@
           "required": true
         }
       ],
-      "rest_enforced_methods": [],
+      "rest_enforced_methods": [
+        "DELETE",
+        "POST"
+      ],
       "rest_response": null,
       "routes": [
         "/tasks/delete"
@@ -21965,7 +22091,10 @@
           "required": true
         }
       ],
-      "rest_enforced_methods": [],
+      "rest_enforced_methods": [
+        "DELETE",
+        "POST"
+      ],
       "rest_response": null,
       "routes": [
         "/taxiiServers/delete",
@@ -22272,7 +22401,10 @@
           "required": true
         }
       ],
-      "rest_enforced_methods": [],
+      "rest_enforced_methods": [
+        "DELETE",
+        "POST"
+      ],
       "rest_response": null,
       "routes": [
         "/taxonomies/delete"
@@ -24679,7 +24811,10 @@
           "required": true
         }
       ],
-      "rest_enforced_methods": [],
+      "rest_enforced_methods": [
+        "DELETE",
+        "POST"
+      ],
       "rest_response": {
         "action": "delete",
         "http_method": null,
@@ -25187,7 +25322,10 @@
           "required": true
         }
       ],
-      "rest_enforced_methods": [],
+      "rest_enforced_methods": [
+        "DELETE",
+        "POST"
+      ],
       "rest_response": null,
       "routes": [
         "/workflowBlueprints/delete",
@@ -25482,7 +25620,10 @@
           "required": true
         }
       ],
-      "rest_enforced_methods": [],
+      "rest_enforced_methods": [
+        "DELETE",
+        "POST"
+      ],
       "rest_response": null,
       "routes": [
         "/workflows/delete"
@@ -25975,7 +26116,7 @@
   "summary": {
     "openapi_mapped_endpoints": 158,
     "rest_response_described_endpoints": 53,
-    "strictly_enforced_endpoints": 126,
+    "strictly_enforced_endpoints": 175,
     "total_controllers": 68,
     "total_endpoints": 871
   }
